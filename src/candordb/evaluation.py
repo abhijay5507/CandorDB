@@ -1,0 +1,156 @@
+import argparse
+import json
+from collections import Counter
+from pathlib import Path
+from typing import Any
+
+from sqlalchemy import URL, create_engine, event, inspect, text
+from sqlalchemy.engine import Engine
+from sqlalchemy.exc import SQLAlchemyError
+
+from candordb.generation import GenerationError, generate_sql
+from candordb.guard import validate_select
+
+MAX_EVALUATION_ROWS = 10000
+
+
+def create_read_only_engine(database_path: Path) -> Engine:
+    if not database_path.is_file():
+        raise FileNotFoundError(f"SQLite database does not exist: {database_path}")
+
+    engine = create_engine(
+        URL.create("sqlite+pysqlite", database=str(database_path.resolve())),
+        connect_args={"timeout": 3},
+    )
+
+    @event.listens_for(engine, "connect")
+    def enable_read_only(connection: Any, record: Any) -> None:
+        connection.execute("PRAGMA query_only = ON")
+
+    return engine
+
+
+def get_sqlite_schema(engine: Engine) -> str:
+    inspector = inspect(engine)
+    tables = inspector.get_table_names()
+    if not tables:
+        raise ValueError("SQLite database has no tables")
+
+    definitions = []
+    for table in tables:
+        columns = inspector.get_columns(table)
+        column_names = ", ".join(column["name"] for column in columns)
+        definitions.append(f"{table}: {column_names}")
+    return "\n".join(definitions)
+
+
+def execute_sqlite(engine: Engine, sql: str) -> Counter[str]:
+    validate_select(sql, dialect="sqlite", allowed_schema="main")
+    with engine.connect() as connection:
+        result = connection.execute(text(sql))
+        rows = result.fetchmany(MAX_EVALUATION_ROWS + 1)
+
+    if len(rows) > MAX_EVALUATION_ROWS:
+        raise ValueError("Query returned more than the evaluation row limit")
+
+    return Counter(json.dumps(list(row), default=str, ensure_ascii=False) for row in rows)
+
+
+def load_dataset(path: Path) -> list[dict[str, str]]:
+    records = []
+    with path.open(encoding="utf-8") as dataset_file:
+        for line_number, line in enumerate(dataset_file, start=1):
+            if not line.strip():
+                continue
+            record = json.loads(line)
+            required_fields = ("question", "database", "gold_sql")
+            if not isinstance(record, dict) or not all(
+                isinstance(record.get(key), str) and record[key] for key in required_fields
+            ):
+                raise ValueError(f"Invalid dataset row at line {line_number}")
+            records.append(record)
+    return records
+
+
+def evaluate_dataset(
+    dataset_path: Path,
+    output_path: Path,
+    model: str | None = None,
+    ollama_url: str | None = None,
+) -> dict[str, int | float]:
+    records = load_dataset(dataset_path)
+    engines: dict[Path, Engine] = {}
+    scores = []
+    results: list[dict[str, Any]] = []
+
+    try:
+        for record in records:
+            database_path = Path(record["database"])
+            if not database_path.is_absolute():
+                database_path = dataset_path.parent / database_path
+            database_path = database_path.resolve()
+            engine = engines.get(database_path)
+            if engine is None:
+                engine = create_read_only_engine(database_path)
+                engines[database_path] = engine
+
+            predicted_sql = None
+            error = None
+            correct = False
+            try:
+                schema = get_sqlite_schema(engine)
+                predicted_sql = generate_sql(
+                    record["question"],
+                    schema,
+                    dialect="sqlite",
+                    base_url=ollama_url,
+                    model=model,
+                )
+                predicted_result = execute_sqlite(engine, predicted_sql)
+                gold_result = execute_sqlite(engine, record["gold_sql"])
+                correct = predicted_result == gold_result
+            except (GenerationError, ValueError, SQLAlchemyError) as exc:
+                error = str(exc)
+
+            scores.append(correct)
+            results.append(
+                {
+                    "question": record["question"],
+                    "predicted_sql": predicted_sql,
+                    "correct": correct,
+                    "error": error,
+                }
+            )
+    finally:
+        for engine in engines.values():
+            engine.dispose()
+
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    with output_path.open("w", encoding="utf-8") as result_file:
+        for result in results:
+            result_file.write(json.dumps(result, ensure_ascii=False) + "\n")
+
+    correct_count = sum(scores)
+    total_count = len(scores)
+    return {
+        "questions": total_count,
+        "correct": correct_count,
+        "execution_accuracy": correct_count / total_count if total_count else 0.0,
+    }
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("dataset", type=Path)
+    parser.add_argument("--output", type=Path)
+    parser.add_argument("--model")
+    parser.add_argument("--ollama-url")
+    arguments = parser.parse_args()
+    dataset_path = arguments.dataset.resolve()
+    output_path = arguments.output or dataset_path.with_name("evaluation-results.jsonl")
+    summary = evaluate_dataset(dataset_path, output_path, arguments.model, arguments.ollama_url)
+    print(json.dumps(summary, ensure_ascii=False))
+
+
+if __name__ == "__main__":
+    main()
