@@ -12,3 +12,5 @@ dist/
 .ruff_cache/
 .coverage
 htmlcov/
+report.md
+evaluation-results.jsonl

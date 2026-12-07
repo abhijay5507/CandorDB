@@ -34,7 +34,9 @@ services:
   api:
     build: .
     environment:
-      DATABASE_URL: postgresql://candordb_reader:${CANDORDB_READER_PASSWORD}@db:5432/candordb
+      DATABASE_URL: postgresql+psycopg://candordb_reader:${CANDORDB_READER_PASSWORD}@db:5432/candordb
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-llama3.2}
     ports:
       - "8000:8000"
     depends_on:
