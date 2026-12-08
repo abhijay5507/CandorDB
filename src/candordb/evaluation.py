@@ -76,7 +76,7 @@ def evaluate_dataset(
     dataset_path: Path,
     output_path: Path,
     model: str | None = None,
-    ollama_url: str | None = None,
+    provider: str | None = None,
 ) -> dict[str, int | float]:
     records = load_dataset(dataset_path)
     engines: dict[Path, Engine] = {}
@@ -103,8 +103,8 @@ def evaluate_dataset(
                     record["question"],
                     schema,
                     dialect="sqlite",
-                    base_url=ollama_url,
                     model=model,
+                    provider=provider,
                 )
                 predicted_result = execute_sqlite(engine, predicted_sql)
                 gold_result = execute_sqlite(engine, record["gold_sql"])
@@ -144,11 +144,11 @@ def main() -> None:
     parser.add_argument("dataset", type=Path)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--model")
-    parser.add_argument("--ollama-url")
+    parser.add_argument("--provider")
     arguments = parser.parse_args()
     dataset_path = arguments.dataset.resolve()
     output_path = arguments.output or dataset_path.with_name("evaluation-results.jsonl")
-    summary = evaluate_dataset(dataset_path, output_path, arguments.model, arguments.ollama_url)
+    summary = evaluate_dataset(dataset_path, output_path, arguments.model, arguments.provider)
     print(json.dumps(summary, ensure_ascii=False))
 
 
