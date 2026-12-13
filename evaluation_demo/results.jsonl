@@ -1,0 +1,1 @@
+{"question": "Which product generated the highest total sales revenue?", "predicted_sql": "SELECT p.product_name FROM products p JOIN sales s ON p.product_id = s.product_id GROUP BY p.product_id ORDER BY SUM(s.quantity * p.unit_price) DESC LIMIT 1", "correct": false, "error": null}
