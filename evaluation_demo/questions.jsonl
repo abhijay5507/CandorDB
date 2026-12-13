@@ -1,0 +1,1 @@
+{"question": "Which product generated the highest total sales revenue?", "database": "shop.sqlite", "gold_sql": "\n        SELECT p.product_name,\n               SUM(p.unit_price * s.quantity) AS total_revenue\n        FROM products p\n        JOIN sales s ON p.product_id = s.product_id\n        GROUP BY p.product_name\n        ORDER BY total_revenue DESC\n        LIMIT 1\n    "}
