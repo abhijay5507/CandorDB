@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CandorDB</title>
+<style>
+body{font:16px system-ui,sans-serif;max-width:900px;margin:3rem auto;padding:0 1rem;color:#17212b;background:#f7f8fa}h1{margin-bottom:.2rem}textarea{width:100%;min-height:90px;padding:.8rem;font:inherit}button{padding:.65rem 1rem;margin:.5rem .3rem .5rem 0;cursor:pointer}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:white;padding:1rem;border:1px solid #ccd3da;border-radius:6px}.notice{padding:1rem;background:#fff2cc;border-radius:6px}.small{color:#52616f;font-size:.9rem}
+</style>
+</head>
+<body>
+<h1>CandorDB</h1>
+<p class="small">Ask questions about your connected, read-only PostgreSQL database.</p>
+<p class="notice">Privacy: your question and retrieved schema are sent to Gemini. Query results remain on this computer. CandorDB does not send sampled database values.</p>
+<form id="ask-form"><label for="question">Question</label><textarea id="question" maxlength="2000" required placeholder="Which products have the most sales?"></textarea><button>Ask</button><button type="button" id="history-button">History</button><button type="button" id="clear-button">Clear history</button></form>
+<section id="output" aria-live="polite"></section>
+<script>
+const output=document.querySelector('#output');
+const show=data=>{output.innerHTML='';const notice=document.createElement('p');notice.className='notice';notice.textContent=`${data.status.toUpperCase()} · confidence not calibrated · candidate agreement ${Number(data.agreement||0).toFixed(2)} · ${data.notice||''}`;output.append(notice);if(data.sql){const heading=document.createElement('h2');heading.textContent='SQL for review';const sql=document.createElement('pre');sql.textContent=data.sql;output.append(heading,sql)}if(data.rows?.length){const heading=document.createElement('h2');heading.textContent='Result';const rows=document.createElement('pre');rows.textContent=JSON.stringify(data.rows,null,2);output.append(heading,rows)}if(data.interaction_id){const confirm=document.createElement('label');const checkbox=document.createElement('input');checkbox.type='checkbox';confirm.append(checkbox,document.createTextNode(' I personally confirmed this label'));output.append(confirm);for(const label of ['correct','incorrect','unsure']){const button=document.createElement('button');button.type='button';button.textContent=`Feedback: ${label}`;button.addEventListener('click',async()=>{const response=await fetch('/v1/feedback',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({interaction_id:data.interaction_id,label,confirmed:checkbox.checked&&label!=='unsure'})});const result=await response.json();const message=document.createElement('p');message.textContent=response.ok?`Feedback saved locally. Confirmed label: ${result.confirmed}.`:(result.detail||'Could not save feedback.');output.append(message)});output.append(button)}}};
+document.querySelector('#ask-form').addEventListener('submit',async event=>{event.preventDefault();output.textContent='Working…';try{const response=await fetch('/v1/ask',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({question:document.querySelector('#question').value})});const data=await response.json();if(!response.ok)throw new Error(data.detail||'Request failed');show(data)}catch(error){output.textContent=error.message}});
+document.querySelector('#history-button').addEventListener('click',async()=>{const response=await fetch('/v1/history');const data=await response.json();output.textContent=JSON.stringify(data,null,2)});
+document.querySelector('#clear-button').addEventListener('click',async()=>{await fetch('/v1/history',{method:'DELETE'});output.textContent='Local history cleared.'});
+</script>
+</body>
+</html>

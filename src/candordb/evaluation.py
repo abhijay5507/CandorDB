@@ -7,6 +7,7 @@ from typing import Any
 from sqlalchemy import URL, create_engine, event, inspect, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import SQLAlchemyError
+from sqlglot import exp, parse_one
 
 from candordb.generation import GenerationError, generate_sql
 from candordb.guard import validate_select
@@ -44,7 +45,7 @@ def get_sqlite_schema(engine: Engine) -> str:
     return "\n".join(definitions)
 
 
-def execute_sqlite(engine: Engine, sql: str) -> Counter[str]:
+def execute_sqlite(engine: Engine, sql: str, preserve_order: bool | None = None) -> tuple[str, ...] | Counter[str]:
     validate_select(sql, dialect="sqlite", allowed_schema="main")
     with engine.connect() as connection:
         result = connection.execute(text(sql))
@@ -53,7 +54,9 @@ def execute_sqlite(engine: Engine, sql: str) -> Counter[str]:
     if len(rows) > MAX_EVALUATION_ROWS:
         raise ValueError("Query returned more than the evaluation row limit")
 
-    return Counter(json.dumps(list(row), default=str, ensure_ascii=False) for row in rows)
+    encoded = [json.dumps(list(row), default=str, ensure_ascii=False) for row in rows]
+    ordered = bool(parse_one(sql, read="sqlite").find(exp.Order)) if preserve_order is None else preserve_order
+    return tuple(encoded) if ordered else Counter(encoded)
 
 
 def load_dataset(path: Path) -> list[dict[str, str]]:
@@ -106,8 +109,9 @@ def evaluate_dataset(
                     model=model,
                     provider=provider,
                 )
-                predicted_result = execute_sqlite(engine, predicted_sql)
-                gold_result = execute_sqlite(engine, record["gold_sql"])
+                gold_ordered = bool(parse_one(record["gold_sql"], read="sqlite").find(exp.Order))
+                predicted_result = execute_sqlite(engine, predicted_sql, preserve_order=gold_ordered)
+                gold_result = execute_sqlite(engine, record["gold_sql"], preserve_order=gold_ordered)
                 correct = predicted_result == gold_result
             except (GenerationError, ValueError, SQLAlchemyError) as exc:
                 error = str(exc)

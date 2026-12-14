@@ -1,4 +1,5 @@
 import pytest
+from pathlib import Path
 
 from candordb.guard import validate_select
 
@@ -50,3 +51,13 @@ def test_rejects_unsafe_queries(sql: str) -> None:
 )
 def test_accepts_read_only_select_queries(sql: str) -> None:
     validate_select(sql, dialect="postgres", allowed_schema="public")
+
+
+def test_compose_reader_role_has_no_write_grants() -> None:
+    init_sql = Path("sql/init.sql").read_text(encoding="utf-8").casefold()
+
+    assert "grant select on all tables in schema public to candordb_reader" in init_sql
+    assert "grant insert" not in init_sql
+    assert "grant update" not in init_sql
+    assert "grant delete" not in init_sql
+    assert "grant all" not in init_sql

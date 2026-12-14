@@ -37,6 +37,20 @@ def test_gemini_generation_uses_structured_json(monkeypatch: pytest.MonkeyPatch)
     assert call["response_format"]["schema"] == gemini.SQL_RESPONSE_SCHEMA
 
 
+def test_gemini_returns_only_guarded_candidates(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = mock_gemini_client(monkeypatch, '{"sql":["SELECT 1","SELECT 2","DELETE FROM items","SELECT 3","SELECT 4"]}')
+    provider = gemini.GeminiProvider(model_name="test-model", api_key="test-key")
+
+    candidates = provider.generate_candidates("count items", "items: id", "postgres")
+
+    assert candidates == ["SELECT 1", "SELECT 2", "SELECT 3", "SELECT 4"]
+    call = client.interactions.create.call_args.kwargs
+    assert call["response_format"]["schema"] == gemini.CANDIDATES_RESPONSE_SCHEMA
+    assert "items: id" in call["input"]
+    assert "count items" in call["input"]
+    assert "result rows" not in call["input"]
+
+
 def test_gemini_requires_api_key(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("AI_PROVIDER", "gemini")
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
@@ -124,12 +138,14 @@ def create_test_engine():
     return engine
 
 
-def test_ask_executes_generated_sql_through_restricted_executor(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_ask_executes_generated_sql_through_restricted_executor(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     engine = create_test_engine()
     monkeypatch.setattr(main, "get_schema_context", lambda question: "items: name")
-    monkeypatch.setattr(main, "generate_sql", lambda question, schema, dialect: "SELECT name FROM items")
+    monkeypatch.setattr(main, "generate_candidates", lambda question, schema, dialect, count: ["SELECT name FROM items"] * count)
+    monkeypatch.setattr(main, "repair_sql", lambda question, schema, dialect: "SELECT name FROM items")
     monkeypatch.setattr(main, "get_database_url", lambda: "sqlite-test")
     monkeypatch.setattr(main, "get_database_engine", lambda database_url: engine)
+    monkeypatch.setenv("METADATA_DATABASE_URL", f"sqlite:///{(tmp_path / 'history.sqlite3').as_posix()}")
 
     response = main.ask(main.AskRequest(question="list items"))
 
@@ -137,6 +153,7 @@ def test_ask_executes_generated_sql_through_restricted_executor(monkeypatch: pyt
     assert response["columns"] == ["name"]
     assert response["rows"] == [{"name": "alpha"}]
     assert response["truncated"] is False
+    assert response["status"] == "warning"
     engine.dispose()
 
 

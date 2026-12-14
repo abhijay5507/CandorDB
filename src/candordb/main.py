@@ -1,22 +1,30 @@
 import os
 from functools import lru_cache
+from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, HTTPException
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import SQLAlchemyError
 
-from candordb.generation import GenerationError, generate_sql
+from candordb.ensemble import run_candidates
+from candordb.generation import GenerationError, generate_candidates, repair_sql
 from candordb.guard import validate_select
+from candordb import history
 from candordb.retrieval import retrieve_schema_context
 
 MAX_RESULT_ROWS = 100
 MAX_SCHEMA_COLUMNS = 500
 STATEMENT_TIMEOUT_MS = 3000
 
-app = FastAPI(title="CandorDB", version="0.1.0")
+app = FastAPI(
+    title="CandorDB",
+    version="0.1.0",
+    telemetry={"tracing": False, "metrics": False, "logs": False, "operation_spans": False},
+)
 
 
 class QueryRequest(BaseModel):
@@ -25,6 +33,12 @@ class QueryRequest(BaseModel):
 
 class AskRequest(BaseModel):
     question: str = Field(min_length=1, max_length=2000)
+
+
+class FeedbackRequest(BaseModel):
+    interaction_id: int = Field(gt=0)
+    label: str
+    confirmed: bool = False
 
 
 def get_database_url() -> str:
@@ -134,20 +148,65 @@ def query(request: QueryRequest) -> dict[str, Any]:
 def ask(request: AskRequest) -> dict[str, Any]:
     schema = get_schema_context(request.question)
     try:
-        sql = generate_sql(request.question, schema, dialect="postgres")
+        candidates = generate_candidates(request.question, schema, dialect="postgres", count=5)
     except GenerationError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+    outcome = run_candidates(
+        candidates,
+        execute_query,
+        "postgres",
+        repair=lambda: repair_sql(request.question, schema, "postgres"),
+        retrieval_context=schema,
+    )
+    winner = outcome["winner"]
+    response = {
+        "question": request.question,
+        "status": "abstain" if winner is None else "warning",
+        "confidence": None,
+        "agreement": max((len(group) for group in _group_sizes(outcome["candidates"]).values()), default=0) / max(len(outcome["candidates"]), 1),
+        "notice": "Uncalibrated estimate. Review the SQL and results; CandorDB has not verified correctness.",
+        "sql": winner["sql"] if winner else (outcome["candidates"][0]["sql"] if outcome["candidates"] else None),
+        "rows": winner["result"]["rows"] if winner else [],
+        "columns": winner["result"]["columns"] if winner else [],
+        "truncated": winner["result"]["truncated"] if winner else False,
+        "candidate_count": len(outcome["candidates"]),
+        "tie": outcome["tie"],
+        "features": outcome["features"],
+    }
+    response["interaction_id"] = history.save_interaction(request.question, response)
+    return response
 
+
+@app.get("/v1/history")
+def get_history(limit: int = 50) -> list[dict[str, Any]]:
+    return history.list_history(limit)
+
+
+@app.delete("/v1/history")
+def delete_history() -> dict[str, str]:
+    history.clear_history()
+    return {"status": "cleared"}
+
+
+@app.post("/v1/feedback")
+def feedback(request: FeedbackRequest) -> dict[str, Any]:
     try:
-        validate_select(sql, dialect="postgres", allowed_schema="public")
+        history.save_feedback(request.interaction_id, request.label, request.confirmed)
     except ValueError as exc:
-        raise HTTPException(status_code=502, detail="Generated SQL failed safety validation") from exc
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return {"status": "saved", "confirmed": request.confirmed and request.label != "unsure"}
 
-    try:
-        result = execute_query(sql)
-    except HTTPException as exc:
-        if exc.status_code == 400:
-            raise HTTPException(status_code=502, detail="Generated SQL could not be executed") from exc
-        raise
 
-    return {"question": request.question, "sql": sql, **result}
+@app.get("/", response_class=HTMLResponse)
+def home() -> str:
+    page = Path(__file__).with_name("static").joinpath("index.html")
+    return page.read_text(encoding="utf-8")
+
+
+def _group_sizes(candidates: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for candidate in candidates:
+        groups.setdefault(candidate["group"], []).append(candidate)
+    return groups

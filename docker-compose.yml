@@ -6,7 +6,7 @@ services:
       POSTGRES_USER: candordb
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -34,15 +34,19 @@ services:
   api:
     build: .
     environment:
-      DATABASE_URL: postgresql+psycopg://candordb_reader:${CANDORDB_READER_PASSWORD}@db:5432/candordb
+      DATABASE_URL: ${DATABASE_URL:-postgresql+psycopg://candordb_reader:${CANDORDB_READER_PASSWORD}@db:5432/candordb}
+      METADATA_DATABASE_URL: ${METADATA_DATABASE_URL:-sqlite:////data/candordb.sqlite3}
       AI_PROVIDER: ${AI_PROVIDER:-gemini}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.8-flash}
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - metadata_data:/data
     depends_on:
       db-init:
         condition: service_completed_successfully
 
 volumes:
   postgres_data:
+  metadata_data:
