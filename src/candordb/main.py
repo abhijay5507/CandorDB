@@ -10,6 +10,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from candordb.generation import GenerationError, generate_sql
 from candordb.guard import validate_select
+from candordb.retrieval import retrieve_schema_context
 
 MAX_RESULT_ROWS = 100
 MAX_SCHEMA_COLUMNS = 500
@@ -38,13 +39,27 @@ def get_database_engine(database_url: str) -> Engine:
     return create_engine(database_url, connect_args={"connect_timeout": 3})
 
 
-def get_schema_context() -> str:
+def get_schema_context(question: str) -> str:
     schema_query = (
         "SELECT table_name, column_name, data_type "
         "FROM information_schema.columns "
         "WHERE table_schema = 'public' "
         "ORDER BY table_name, ordinal_position "
         "LIMIT :row_limit"
+    )
+    relationship_query = (
+        "SELECT source.table_name, target.table_name "
+        "FROM information_schema.table_constraints AS constraint_info "
+        "JOIN information_schema.key_column_usage AS source "
+        "ON source.constraint_schema = constraint_info.constraint_schema "
+        "AND source.constraint_name = constraint_info.constraint_name "
+        "AND source.table_name = constraint_info.table_name "
+        "JOIN information_schema.constraint_column_usage AS target "
+        "ON target.constraint_schema = constraint_info.constraint_schema "
+        "AND target.constraint_name = constraint_info.constraint_name "
+        "WHERE constraint_info.constraint_type = 'FOREIGN KEY' "
+        "AND constraint_info.table_schema = 'public' "
+        "AND target.table_schema = 'public'"
     )
 
     try:
@@ -54,6 +69,7 @@ def get_schema_context() -> str:
             rows = connection.execute(
                 text(schema_query), {"row_limit": MAX_SCHEMA_COLUMNS + 1}
             ).fetchall()
+            relationships = connection.execute(text(relationship_query)).fetchall()
     except SQLAlchemyError as exc:
         raise HTTPException(status_code=503, detail="Could not read database schema") from exc
 
@@ -62,11 +78,14 @@ def get_schema_context() -> str:
     if len(rows) > MAX_SCHEMA_COLUMNS:
         raise HTTPException(status_code=422, detail="Database schema exceeds the supported size")
 
-    tables: dict[str, list[str]] = {}
+    tables: dict[str, list[tuple[str, str]]] = {}
     for table_name, column_name, data_type in rows:
-        tables.setdefault(table_name, []).append(f"{column_name} ({data_type})")
+        tables.setdefault(table_name, []).append((column_name, data_type))
 
-    return "\n".join(f"{name}: {', '.join(columns)}" for name, columns in tables.items())
+    try:
+        return retrieve_schema_context(question, tables, relationships)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 def execute_query(sql: str) -> dict[str, Any]:
@@ -113,7 +132,7 @@ def query(request: QueryRequest) -> dict[str, Any]:
 
 @app.post("/v1/ask")
 def ask(request: AskRequest) -> dict[str, Any]:
-    schema = get_schema_context()
+    schema = get_schema_context(request.question)
     try:
         sql = generate_sql(request.question, schema, dialect="postgres")
     except GenerationError as exc:

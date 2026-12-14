@@ -126,7 +126,7 @@ def create_test_engine():
 
 def test_ask_executes_generated_sql_through_restricted_executor(monkeypatch: pytest.MonkeyPatch) -> None:
     engine = create_test_engine()
-    monkeypatch.setattr(main, "get_schema_context", lambda: "items: name")
+    monkeypatch.setattr(main, "get_schema_context", lambda question: "items: name")
     monkeypatch.setattr(main, "generate_sql", lambda question, schema, dialect: "SELECT name FROM items")
     monkeypatch.setattr(main, "get_database_url", lambda: "sqlite-test")
     monkeypatch.setattr(main, "get_database_engine", lambda database_url: engine)
