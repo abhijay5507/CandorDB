@@ -8,6 +8,8 @@ dist/
 .env
 .env.*
 !.env.example
+data/
+*.sqlite3
 .pytest_cache/
 .ruff_cache/
 .coverage

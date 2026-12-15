@@ -30,6 +30,19 @@ def tokenize(value: str) -> set[str]:
     return {token for token in TOKEN_PATTERN.findall(expanded.casefold()) if token not in IGNORED_TOKENS}
 
 
+def retrieval_metrics(retrieved_tables: list[str], relevant_tables: set[str]) -> dict[str, float]:
+    if not relevant_tables:
+        raise ValueError("At least one relevant table is required")
+    retrieved = set(retrieved_tables)
+    matches = retrieved & relevant_tables
+    reciprocal_rank = next((1 / index for index, table in enumerate(retrieved_tables, start=1) if table in relevant_tables), 0.0)
+    return {
+        "precision": len(matches) / len(retrieved) if retrieved else 0.0,
+        "recall": len(matches) / len(relevant_tables),
+        "reciprocal_rank": reciprocal_rank,
+    }
+
+
 def retrieve_schema_context(
     question: str,
     tables: dict[str, list[tuple[str, str]]],

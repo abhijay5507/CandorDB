@@ -1,6 +1,6 @@
 import pytest
 
-from candordb.retrieval import retrieve_schema_context, tokenize
+from candordb.retrieval import retrieval_metrics, retrieve_schema_context, tokenize
 
 
 def test_retrieves_matching_table_and_foreign_key_neighbor() -> None:
@@ -46,3 +46,9 @@ def test_tokenize_splits_compound_names_and_ignores_common_terms() -> None:
         "customer",
         "id",
     }
+
+
+def test_retrieval_metrics_measure_precision_recall_and_rank() -> None:
+    metrics = retrieval_metrics(["orders", "products", "customers"], {"customers", "orders"})
+
+    assert metrics == {"precision": 2 / 3, "recall": 1.0, "reciprocal_rank": 1.0}
