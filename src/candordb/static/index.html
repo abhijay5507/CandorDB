@@ -12,6 +12,7 @@ body{font:16px system-ui,sans-serif;max-width:900px;margin:3rem auto;padding:0 1
 <h1>CandorDB</h1>
 <p class="small">Ask questions about your connected, read-only PostgreSQL database.</p>
 <p class="notice">Privacy: your question and retrieved schema are sent to Gemini. Query results remain on this computer. CandorDB does not send sampled database values.</p>
+<p class="notice">Prototype status: the verifier is not trained or calibrated. Review every SQL query and result. Feedback is saved locally but does not train the verifier.</p>
 <form id="ask-form"><label for="question">Question</label><textarea id="question" maxlength="2000" required placeholder="Which products have the most sales?"></textarea><button>Ask</button><button type="button" id="history-button">History</button><button type="button" id="clear-button">Clear history</button></form>
 <section id="output" aria-live="polite"></section>
 <script>

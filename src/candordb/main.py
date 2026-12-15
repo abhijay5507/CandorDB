@@ -6,6 +6,7 @@ from typing import Any
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
+from dotenv import load_dotenv
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import SQLAlchemyError
@@ -15,6 +16,8 @@ from candordb.generation import GenerationError, generate_candidates, repair_sql
 from candordb.guard import validate_select
 from candordb import history
 from candordb.retrieval import retrieve_schema_context
+
+load_dotenv(Path(__file__).resolve().parents[2] / ".env")
 
 MAX_RESULT_ROWS = 100
 MAX_SCHEMA_COLUMNS = 500
