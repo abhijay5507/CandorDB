@@ -4,7 +4,6 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 from dotenv import load_dotenv
 from sqlalchemy import create_engine, text
@@ -202,10 +201,9 @@ def feedback(request: FeedbackRequest) -> dict[str, Any]:
     return {"status": "saved", "confirmed": request.confirmed and request.label != "unsure"}
 
 
-@app.get("/", response_class=HTMLResponse)
-def home() -> str:
-    page = Path(__file__).with_name("static").joinpath("index.html")
-    return page.read_text(encoding="utf-8")
+@app.get("/")
+def home() -> dict[str, str]:
+    return {"application": "CandorDB", "interface": "terminal", "command": "candordb"}
 
 
 def _group_sizes(candidates: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
