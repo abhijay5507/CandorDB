@@ -154,7 +154,34 @@ def test_ask_executes_generated_sql_through_restricted_executor(monkeypatch: pyt
     assert response["rows"] == [{"name": "alpha"}]
     assert response["truncated"] is False
     assert response["status"] == "warning"
+    assert response["candidate_count"] == 1
+    assert response["attempted_count"] == 1
+    assert response["candidate_diagnostics"][0]["candidate_id"] == response["features"][0]["candidate_id"]
     engine.dispose()
+
+
+def test_ask_explains_tied_result_groups_and_keeps_candidate_details(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    sql_statements = [f"SELECT {index} AS value" for index in range(1, 6)]
+    row_values = {sql: value for sql, value in zip(sql_statements, [1, 1, 2, 2, 3], strict=True)}
+    monkeypatch.setattr(main, "get_schema_context", lambda question: "products: id, product_name")
+    monkeypatch.setattr(main, "generate_candidates", lambda question, schema, dialect, count: sql_statements)
+    monkeypatch.setattr(
+        main,
+        "execute_query",
+        lambda sql: {"columns": ["value"], "rows": [{"value": row_values[sql]}], "truncated": False},
+    )
+    monkeypatch.setenv("METADATA_DATABASE_URL", f"sqlite:///{(tmp_path / 'tie-history.sqlite3').as_posix()}")
+
+    response = main.ask(main.AskRequest(question="Which product generated the highest total sales revenue?"))
+
+    assert response["status"] == "abstain"
+    assert response["agreement"] == 0.4
+    assert response["abstention_reason"] == "The largest result groups tied."
+    assert response["candidate_count"] == response["attempted_count"] == 5
+    assert [candidate["group_size"] for candidate in response["candidate_diagnostics"]] == [2, 2, 2, 2, 1]
+    assert [candidate["candidate_id"] for candidate in response["candidate_diagnostics"]] == [
+        feature["candidate_id"] for feature in response["features"]
+    ]
 
 
 def test_evaluation_uses_configured_provider_and_model_override(

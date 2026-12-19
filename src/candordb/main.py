@@ -161,18 +161,29 @@ def ask(request: AskRequest) -> dict[str, Any]:
         retrieval_context=schema,
     )
     winner = outcome["winner"]
+    group_sizes = _group_sizes(outcome["candidates"])
+    abstention_reason = None
+    if winner is None:
+        abstention_reason = (
+            "The largest result groups tied."
+            if outcome["tie"]
+            else "No candidate query executed successfully."
+        )
     response = {
         "question": request.question,
         "status": "abstain" if winner is None else "warning",
         "confidence": None,
-        "agreement": max((len(group) for group in _group_sizes(outcome["candidates"]).values()), default=0) / max(len(outcome["candidates"]), 1),
+        "agreement": max((len(group) for group in group_sizes.values()), default=0) / max(len(outcome["candidates"]), 1),
         "notice": "Uncalibrated estimate. Review the SQL and results; CandorDB has not verified correctness.",
+        "abstention_reason": abstention_reason,
         "sql": winner["sql"] if winner else (outcome["candidates"][0]["sql"] if outcome["candidates"] else None),
         "rows": winner["result"]["rows"] if winner else [],
         "columns": winner["result"]["columns"] if winner else [],
         "truncated": winner["result"]["truncated"] if winner else False,
         "candidate_count": len(outcome["candidates"]),
+        "attempted_count": len(outcome["attempts"]),
         "tie": outcome["tie"],
+        "candidate_diagnostics": outcome["attempts"],
         "features": outcome["features"],
     }
     response["interaction_id"] = history.save_interaction(request.question, response)

@@ -19,12 +19,14 @@ def print_help() -> None:
 def print_result(response: dict[str, Any]) -> None:
     if response["status"] == "abstain":
         print("\nVerification label: ABSTAIN")
-        print("No single result was supported by the candidate queries.")
+        print(response.get("abstention_reason") or "CandorDB could not select a result.")
     else:
         print("\nVerification label: UNVERIFIED")
         print("No trained verifier is available. Review the SQL and result yourself.")
 
     print(f"Agreement among executable candidates: {response['agreement']:.0%}")
+    if response.get("attempted_count") is not None:
+        print(f"Executable candidates: {response['candidate_count']} of {response['attempted_count']} attempted")
     if response.get("sql"):
         print("\nSQL:")
         print(response["sql"])
@@ -38,8 +40,31 @@ def print_result(response: dict[str, Any]) -> None:
     elif response["status"] != "abstain":
         print("\nThe query returned no rows.")
 
+    if response["status"] == "abstain" and response.get("candidate_diagnostics"):
+        show_candidate_diagnostics(response["candidate_diagnostics"])
+
     if response.get("interaction_id"):
         save_feedback(response["interaction_id"])
+
+
+def show_candidate_diagnostics(candidates: list[dict[str, Any]]) -> None:
+    answer = input("Show candidate SQL and result details locally? [y/N]: ").strip().casefold()
+    if answer not in {"y", "yes"}:
+        return
+    for candidate in candidates:
+        print(f"\n{candidate['candidate_id']}: " + ("executed" if candidate["success"] else f"failed during {candidate['stage']} ({candidate['error']})"))
+        if candidate.get("group"):
+            print(f"Result group: {candidate['group']} ({candidate['group_size']} candidate(s))")
+        print("SQL:")
+        print(candidate["sql"])
+        result = candidate.get("result")
+        if result:
+            print("Columns:")
+            print(json.dumps(result["columns"], ensure_ascii=False))
+            print("Rows:")
+            print(json.dumps(result["rows"], indent=2, ensure_ascii=False, default=str))
+            if result.get("truncated"):
+                print("Only the first 100 rows are shown.")
 
 
 def save_feedback(interaction_id: int) -> None:

@@ -1,7 +1,7 @@
 import hashlib
 import json
 import re
-from typing import Any, Callable  # noqa: UP035
+from typing import Any, Callable
 
 from sqlglot import exp, parse_one
 
@@ -29,6 +29,23 @@ def candidate_features(sql: str, successful: bool, group_size: int, candidate_co
     }
 
 
+def _has_order_by(sql: str, dialect: str) -> bool:
+    statement = parse_one(sql, read=dialect)
+    return isinstance(statement, exp.Select) and statement.args.get("order") is not None
+
+
+def _candidate_record(candidate_id: str, sql: str, success: bool, result: dict[str, Any] | None = None, error: str | None = None, stage: str | None = None, group: str | None = None) -> dict[str, Any]:
+    return {
+        "candidate_id": candidate_id,
+        "sql": sql,
+        "success": success,
+        "stage": stage,
+        "error": error,
+        "result": result,
+        "group": group,
+    }
+
+
 def run_candidates(
     candidates: list[str],
     execute: Callable[[str], dict[str, Any]],
@@ -41,40 +58,42 @@ def run_candidates(
     evaluated = []
     attempts = []
     result_groups: dict[str, list[dict[str, Any]]] = {}
-    errors = []
-    for sql in unique:
+    for index, sql in enumerate(unique, start=1):
+        stage = "validation"
         try:
             validate_select(sql, dialect=dialect, allowed_schema="public" if dialect == "postgres" else None)
+            stage = "execution"
             result = execute(sql)
-            key = canonical_result(result.get("rows", []), ordered=False)
+            key = canonical_result(result.get("rows", []), ordered=_has_order_by(sql, dialect))
             if result.get("truncated"):
                 key += sql
-            candidate = {"sql": sql, "result": result, "group": key, "success": True}
+            candidate = _candidate_record(f"candidate-{index}", sql, True, result=result, group=key)
             evaluated.append(candidate)
             attempts.append(candidate)
             result_groups.setdefault(key, []).append(candidate)
         except Exception as exc:
-            attempts.append({"sql": sql, "result": {"rows": []}, "group": None, "success": False})
-            errors.append({"sql": sql, "error": type(exc).__name__})
+            attempts.append(_candidate_record(f"candidate-{index}", sql, False, error=type(exc).__name__, stage=stage))
 
     repaired = False
     if not evaluated and repair is not None:
         repaired = True
         sql = "<repair>"
+        stage = "repair"
         try:
             sql = repair()
+            stage = "validation"
             validate_select(sql, dialect=dialect, allowed_schema="public" if dialect == "postgres" else None)
+            stage = "execution"
             result = execute(sql)
-            key = canonical_result(result.get("rows", []), ordered=False)
+            key = canonical_result(result.get("rows", []), ordered=_has_order_by(sql, dialect))
             if result.get("truncated"):
                 key += sql
-            candidate = {"sql": sql, "result": result, "group": key, "success": True}
+            candidate = _candidate_record("repair", sql, True, result=result, group=key)
             evaluated.append(candidate)
             attempts.append(candidate)
             result_groups.setdefault(key, []).append(candidate)
         except Exception as exc:
-            attempts.append({"sql": sql, "result": {"rows": []}, "group": None, "success": False})
-            errors.append({"sql": sql, "error": type(exc).__name__})
+            attempts.append(_candidate_record("repair", sql, False, error=type(exc).__name__, stage=stage))
 
     winner = None
     tie = False
@@ -83,9 +102,10 @@ def run_candidates(
         winning_groups = [group for group in result_groups.values() if len(group) == largest]
         tie = len(winning_groups) > 1
         winner = None if tie else winning_groups[0][0]
-    feature_rows = []
-    count = max(len(unique) + int(repaired), len(attempts))
+
     retrieved_tables = {name.casefold() for name in re.findall(r"(?m)^([a-zA-Z_][a-zA-Z0-9_]*):", retrieval_context)}
+    candidate_count = max(len(unique) + int(repaired), len(attempts))
+    features = []
     for candidate in attempts:
         try:
             table_names = {table.name.casefold() for table in parse_one(candidate["sql"], read=dialect).find_all(exp.Table)}
@@ -93,14 +113,33 @@ def run_candidates(
             table_names = set()
         overlap = len(table_names & retrieved_tables) / len(table_names) if table_names else retrieval_overlap
         group_size = len(result_groups[candidate["group"]]) if candidate["group"] is not None else 0
-        feature_rows.append(candidate_features(candidate["sql"], candidate["success"], group_size, count, overlap, candidate["result"].get("rows", [])))
-    if not evaluated:
-        return {"candidates": [], "winner": None, "tie": False, "features": feature_rows, "errors": errors, "repair_attempted": repaired}
+        feature_values = candidate_features(
+            candidate["sql"],
+            candidate["success"],
+            group_size,
+            candidate_count,
+            overlap,
+            (candidate["result"] or {}).get("rows", []),
+        )
+        features.append({"candidate_id": candidate["candidate_id"], **feature_values})
+
+    group_ids = {key: hashlib.sha256(key.encode()).hexdigest()[:12] for key in result_groups}
+    diagnostics = []
+    for candidate in attempts:
+        diagnostics.append({
+            **candidate,
+            "group": group_ids.get(candidate["group"]),
+            "group_size": len(result_groups.get(candidate["group"], [])),
+        })
+
     return {
-        "candidates": [{"sql": item["sql"], "result": item["result"], "group": hashlib.sha256(item["group"].encode()).hexdigest()} for item in evaluated],
+        "candidates": [
+            {**candidate, "group": group_ids[candidate["group"]]}
+            for candidate in evaluated
+        ],
+        "attempts": diagnostics,
         "winner": winner,
         "tie": tie,
-        "features": feature_rows,
-        "errors": errors,
+        "features": features,
         "repair_attempted": repaired,
     }

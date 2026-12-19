@@ -26,6 +26,47 @@ def test_tied_results_abstain() -> None:
     assert outcome["winner"] is None
 
 
+def test_tie_diagnostics_map_candidate_sql_results_and_features() -> None:
+    results = {
+        "SELECT 1 AS value": {"rows": [{"value": 1}], "columns": ["value"], "truncated": False},
+        "SELECT 2 AS value": {"rows": [{"value": 1}], "columns": ["value"], "truncated": False},
+        "SELECT 3 AS value": {"rows": [{"value": 2}], "columns": ["value"], "truncated": False},
+        "SELECT 4 AS value": {"rows": [{"value": 2}], "columns": ["value"], "truncated": False},
+        "SELECT 5 AS value": {"rows": [{"value": 3}], "columns": ["value"], "truncated": False},
+    }
+
+    outcome = run_candidates(list(results), results.__getitem__, "postgres")
+
+    assert outcome["tie"] is True
+    assert [candidate["candidate_id"] for candidate in outcome["attempts"]] == [
+        "candidate-1", "candidate-2", "candidate-3", "candidate-4", "candidate-5"
+    ]
+    for candidate, features in zip(outcome["attempts"], outcome["features"], strict=True):
+        assert candidate["candidate_id"] == features["candidate_id"]
+        assert candidate["result"]["rows"] == results[candidate["sql"]]["rows"]
+        expected_group_size = 1 if candidate["candidate_id"] == "candidate-5" else 2
+        assert candidate["group_size"] == expected_group_size
+
+
+def test_ordered_results_are_not_grouped_when_row_order_differs() -> None:
+    def execute(sql):
+        rows = [{"value": 1}, {"value": 2}] if "ASC" in sql else [{"value": 2}, {"value": 1}]
+        return {"rows": rows, "columns": ["value"], "truncated": False}
+
+    outcome = run_candidates(
+        [
+            "SELECT value FROM public.items ORDER BY value ASC",
+            "SELECT value FROM public.items ORDER BY value DESC",
+        ],
+        execute,
+        "postgres",
+    )
+
+    assert outcome["winner"] is None
+    assert outcome["tie"] is True
+    assert len({candidate["group"] for candidate in outcome["candidates"]}) == 2
+
+
 def test_repair_runs_once_only_after_candidates_fail_and_is_revalidated() -> None:
     repairs = []
     executions = []
@@ -76,3 +117,6 @@ def test_failed_candidates_keep_failure_features() -> None:
 
     assert outcome["features"][0]["execution_success"] == 0.0
     assert outcome["winner"] is None
+    assert outcome["attempts"][0]["candidate_id"] == outcome["features"][0]["candidate_id"]
+    assert outcome["attempts"][0]["stage"] == "execution"
+    assert outcome["attempts"][0]["error"] == "TimeoutError"

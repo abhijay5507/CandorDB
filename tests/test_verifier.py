@@ -20,6 +20,18 @@ def test_split_keeps_repeated_questions_in_same_partition() -> None:
     assert {records[index]["question"] for index in train}.isdisjoint({records[index]["question"] for index in test})
 
 
+def test_leakage_groups_connect_normalized_repeated_questions_transitively() -> None:
+    records = [
+        {"database": "db-a", "question": "Which products sold?"},
+        {"database": "db-b", "question": "  WHICH PRODUCTS   SOLD? "},
+        {"database": "db-b", "question": "Count orders"},
+        {"database": "db-c", "question": "count   orders"},
+    ]
+
+    with pytest.raises(ValueError, match="overlap prevents"):
+        leakage_group_ids(records)
+
+
 def test_training_uses_separate_database_question_groups() -> None:
     pytest.importorskip("sklearn")
     records = [{"database": f"db-{database}", "question": f"question-{database}-{question}"} for database in range(8) for question in range(8)]
