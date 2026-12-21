@@ -37,6 +37,10 @@ CandorDB only needs read access to the PostgreSQL database. Use a dedicated Post
 
 The default connection URL in `.env.example` expects PostgreSQL on `localhost:5432`, database `candordb`, and user `candordb_reader`. If your server uses a different host, port, database, or password, update `DATABASE_URL`. Keep `.env` private; it contains your API key and database credentials.
 
+## Schema retrieval
+
+Schema retrieval uses lexical matching by default. It normalizes common singular and plural forms, maps a small set of conservative synonyms, and uses typo matching for unmatched words of at least five characters. To use semantic table retrieval as well, set `CANDORDB_RETRIEVAL_MODE=hybrid`. Hybrid mode sends the question and table/column names and types to Gemini embeddings; it does not send database rows. Embedding request failures fall back to lexical retrieval. `CANDORDB_EMBEDDING_MODEL` defaults to `gemini-embedding-001` and can be changed to another compatible Gemini embedding model.
+
 Local question history is stored under `data`. Use `:history` to view it and `:clear` to remove it.
 
 ## Verifier status
