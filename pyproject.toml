@@ -29,4 +29,5 @@ web = ["uvicorn>=0.34,<1.0"]
 [project.scripts]
 candordb = "candordb.cli:main"
 candordb-train-verifier = "candordb.verifier_training:main"
+candordb-benchmark = "candordb.text_to_sql_benchmark:main"
 

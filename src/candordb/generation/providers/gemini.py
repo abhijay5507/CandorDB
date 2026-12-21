@@ -78,13 +78,7 @@ class GeminiProvider:
         candidates = payload.get("sql") if isinstance(payload, dict) else None
         if not isinstance(payload, dict) or set(payload) != {"sql"} or not isinstance(candidates, list) or len(candidates) != count or any(not isinstance(sql, str) or not sql.strip() for sql in candidates):
             raise GenerationError("Gemini did not return the requested SQL candidates")
-        valid = []
-        for sql in candidates:
-            try:
-                valid.append(parse_sql_response(json.dumps({"sql": sql}), dialect))
-            except GenerationError:
-                continue
-        return valid
+        return [sql.strip() for sql in candidates]
 
     def repair_sql(self, question: str, schema: str, dialect: str) -> str:
         return self.generate_sql(question, schema + "\nThe previous candidates failed to execute. Produce a corrected query.", dialect)

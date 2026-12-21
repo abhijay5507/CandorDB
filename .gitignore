@@ -16,5 +16,6 @@ data/
 htmlcov/
 report.md
 evaluation-results.jsonl
+evaluation_runs/
 README.md
 frontend/node_modules/

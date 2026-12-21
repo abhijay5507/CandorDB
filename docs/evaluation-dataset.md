@@ -18,6 +18,31 @@ python -m candordb.evaluation path/to/questions.jsonl --output path/to/evaluatio
 
 Set `AI_PROVIDER`, `GEMINI_API_KEY`, and `GEMINI_MODEL` to configure generation, or pass `--provider` and `--model`. Output contains one record per question with the generated SQL, correctness, and any generation or execution error. The summary reports question count, correct count, and execution accuracy. This is a generation baseline, not a verifier training set.
 
+## Synthetic Text-to-SQL benchmark v1
+
+The separate `benchmarks/text_to_sql_v1` dataset contains five synthetic SQLite database snapshots and 60 questions, with 12 questions per schema. Categories include basic selection, filtering, sorting, count, sum, average, minimum, maximum, grouping and having, joins, subqueries, date analytics, distinct values, numeric comparisons, and more complex analytics. Each JSONL row has `dataset_version`, `question_id`, `database_id`, `database`, `category`, `question`, and `gold_sql`. Rebuild the snapshots and question file from the checked-in deterministic builder with:
+
+```powershell
+python benchmarks/text_to_sql_v1/build_dataset.py
+```
+
+Validate gold queries and run the live Gemini benchmark explicitly:
+
+```powershell
+$env:GEMINI_API_KEY = "your-key"
+$env:AI_PROVIDER = "gemini"
+$env:GEMINI_MODEL = "gemini-3.8-flash"
+python -m candordb.text_to_sql_benchmark benchmarks/text_to_sql_v1/questions.jsonl
+```
+
+Or install the project and run `candordb-benchmark` with the dataset path. The command requires `GEMINI_API_KEY` when Gemini is selected; normal pytest commands do not make provider requests. `--provider` and `--model` override the configured values. Reports and detailed per-question/candidate records default to `evaluation_runs/benchmark-report.json` and `evaluation_runs/benchmark-details.jsonl`; pass `--report` and `--details` to choose other paths. These evaluation outputs are ignored by Git by default.
+
+The benchmark makes up to two generation requests per question: one for the single-query baseline and one batch request asking Gemini for five candidates. A candidate batch request is one API request, not five. Enabling hybrid retrieval makes additional embedding requests; its schema vectors are cached in process, while each uncached question may require an embedding request. Actual provider billing depends on current model pricing and token usage, so this tool reports request counts and timing rather than estimating money.
+
+The JSON report records UTC timestamp, dataset version, provider/model, question/schema counts, single-query result accuracy, candidate-level accuracy, selected-winner accuracy, coverage, abstention, tie and failure counts, latency summaries, and category metrics. Candidate attempts are the unique non-empty SQL statements after the existing ensemble deduplication step; `generated_candidate_count` and `duplicate_candidate_count` expose the pre-deduplication totals. Single-generation time measures the generation call and response parsing. Single validation/execution includes the guard, SQLite query and gold comparison. Candidate-generation time measures its generation call and response parsing; candidate validation/execution/voting covers guard checks, SQLite execution, result grouping and selection. Total time is per question from schema preparation to completion of both paths, excluding process startup and report writing. Retrieval precision/recall is not included in SQL execution metrics.
+
+Gold SQL ordering controls ordered comparison. When gold SQL lacks `ORDER BY`, rows are compared as a multiset, preserving duplicates; values are compared by column position. The winner is the unique largest result-equivalence group. Ties abstain. Candidate agreement is not correctness: every candidate and selected winner is independently checked against the gold result. Synthetic benchmark metrics do not establish real-world performance.
+
 ## Candidate-level verifier examples
 
 Add `--candidates` to request multiple candidates per question and write one labeled record per candidate:
