@@ -37,13 +37,13 @@ def test_gemini_generation_uses_structured_json(monkeypatch: pytest.MonkeyPatch)
     assert call["response_format"]["schema"] == gemini.SQL_RESPONSE_SCHEMA
 
 
-def test_gemini_returns_only_guarded_candidates(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_gemini_preserves_candidates_for_downstream_validation(monkeypatch: pytest.MonkeyPatch) -> None:
     client = mock_gemini_client(monkeypatch, '{"sql":["SELECT 1","SELECT 2","DELETE FROM items","SELECT 3","SELECT 4"]}')
     provider = gemini.GeminiProvider(model_name="test-model", api_key="test-key")
 
     candidates = provider.generate_candidates("count items", "items: id", "postgres")
 
-    assert candidates == ["SELECT 1", "SELECT 2", "SELECT 3", "SELECT 4"]
+    assert candidates == ["SELECT 1", "SELECT 2", "DELETE FROM items", "SELECT 3", "SELECT 4"]
     call = client.interactions.create.call_args.kwargs
     assert call["response_format"]["schema"] == gemini.CANDIDATES_RESPONSE_SCHEMA
     assert "items: id" in call["input"]
