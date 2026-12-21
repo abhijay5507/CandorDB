@@ -22,11 +22,14 @@ def print_result(response: dict[str, Any]) -> None:
         print(response.get("abstention_reason") or "CandorDB could not select a result.")
     else:
         print("\nVerification label: UNVERIFIED")
-        print("No trained verifier is available. Review the SQL and result yourself.")
+        print(response.get("notice") or "Review the SQL and result yourself.")
 
     print(f"Agreement among executable candidates: {response['agreement']:.0%}")
     if response.get("attempted_count") is not None:
         print(f"Executable candidates: {response['candidate_count']} of {response['attempted_count']} attempted")
+    if response.get("confidence") is not None:
+        print(f"Verifier estimate: {response['confidence']:.0%} ({response.get('verifier_model') or 'trained model'})")
+        print("This estimate is benchmark-trained and has not been calibrated for your database.")
     if response.get("sql"):
         print("\nSQL:")
         print(response["sql"])
@@ -44,7 +47,7 @@ def print_result(response: dict[str, Any]) -> None:
         show_candidate_diagnostics(response["candidate_diagnostics"])
 
     if response.get("interaction_id"):
-        save_feedback(response["interaction_id"])
+        save_feedback(response["interaction_id"], response.get("selected_candidate_id"))
 
 
 def show_candidate_diagnostics(candidates: list[dict[str, Any]]) -> None:
@@ -67,12 +70,15 @@ def show_candidate_diagnostics(candidates: list[dict[str, Any]]) -> None:
                 print("Only the first 100 rows are shown.")
 
 
-def save_feedback(interaction_id: int) -> None:
+def save_feedback(interaction_id: int, candidate_id: str | None = None) -> None:
     answer = input("Label this result [correct/incorrect/unsure/enter to skip]: ").strip().casefold()
     if answer not in {"correct", "incorrect", "unsure"}:
         return
-    history.save_feedback(interaction_id, answer, confirmed=answer != "unsure")
-    print("Feedback saved locally. It does not train the verifier yet.")
+    history.save_feedback(interaction_id, answer, confirmed=answer != "unsure", candidate_id=candidate_id)
+    if candidate_id is None:
+        print("Feedback saved locally. No executed candidate was selected, so it is excluded from verifier training.")
+    else:
+        print(f"Feedback saved locally for {candidate_id}. It is not added to model training automatically.")
 
 
 def print_history() -> None:

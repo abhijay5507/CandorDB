@@ -15,6 +15,7 @@ dependencies = [
     "sqlalchemy>=2.0,<3.0",
     "sqlglot>=30.0,<31.0",
     "scikit-learn>=1.6,<2.0",
+    "joblib>=1.4,<2.0",
 ]
 
 [tool.setuptools.packages.find]
@@ -22,7 +23,9 @@ where = ["src"]
 
 [project.optional-dependencies]
 test = ["httpx>=0.27,<1.0", "pytest>=8.0,<9.0"]
+verifier = ["catboost>=1.2.10,<2.0"]
 
 [project.scripts]
 candordb = "candordb.cli:main"
+candordb-train-verifier = "candordb.verifier_training:main"
 

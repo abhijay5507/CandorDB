@@ -1,4 +1,5 @@
 import os
+import hashlib
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -15,8 +16,17 @@ from candordb.generation import GenerationError, generate_candidates, repair_sql
 from candordb.guard import validate_select
 from candordb import history
 from candordb.retrieval import retrieve_schema_context
+from candordb.verifier import artifact_path, feature_vector, load_artifact
 
-load_dotenv(Path(__file__).resolve().parents[2] / ".env")
+def configuration_paths() -> tuple[Path, Path]:
+    app_data = Path(os.getenv("APPDATA", Path.home() / ".config")) / "CandorDB" / ".env"
+    checkout = Path(__file__).resolve().parents[2] / ".env"
+    return app_data, checkout
+
+
+for configuration_path in configuration_paths():
+    if configuration_path.is_file():
+        load_dotenv(configuration_path, override=False)
 
 MAX_RESULT_ROWS = 100
 MAX_SCHEMA_COLUMNS = 500
@@ -41,6 +51,7 @@ class FeedbackRequest(BaseModel):
     interaction_id: int = Field(gt=0)
     label: str
     confirmed: bool = False
+    candidate_id: str | None = None
 
 
 def get_database_url() -> str:
@@ -161,6 +172,17 @@ def ask(request: AskRequest) -> dict[str, Any]:
         retrieval_context=schema,
     )
     winner = outcome["winner"]
+    artifact = load_artifact()
+    confidence = None
+    verifier_name = None
+    if winner is not None and artifact is not None:
+        candidate_features = next((row for row in outcome["features"] if row["candidate_id"] == winner["candidate_id"]), None)
+        if candidate_features is not None:
+            try:
+                confidence = float(artifact["model"].predict_proba([feature_vector(candidate_features)])[0][1])
+                verifier_name = artifact.get("model_family")
+            except Exception:
+                confidence = None
     group_sizes = _group_sizes(outcome["candidates"])
     abstention_reason = None
     if winner is None:
@@ -172,9 +194,13 @@ def ask(request: AskRequest) -> dict[str, Any]:
     response = {
         "question": request.question,
         "status": "abstain" if winner is None else "warning",
-        "confidence": None,
+        "confidence": confidence,
         "agreement": max((len(group) for group in group_sizes.values()), default=0) / max(len(outcome["candidates"]), 1),
-        "notice": "Uncalibrated estimate. Review the SQL and results; CandorDB has not verified correctness.",
+        "notice": (
+            "No compatible trained verifier artifact is installed. Review the SQL and results manually."
+            if artifact is None
+            else "The verifier estimates candidate reliability but is not calibrated for this database. Review the SQL and results."
+        ),
         "abstention_reason": abstention_reason,
         "sql": winner["sql"] if winner else (outcome["candidates"][0]["sql"] if outcome["candidates"] else None),
         "rows": winner["result"]["rows"] if winner else [],
@@ -185,7 +211,13 @@ def ask(request: AskRequest) -> dict[str, Any]:
         "tie": outcome["tie"],
         "candidate_diagnostics": outcome["attempts"],
         "features": outcome["features"],
+        "selected_candidate_id": winner["candidate_id"] if winner else None,
+        "verifier_model": verifier_name,
+        "verifier_artifact": str(artifact_path()) if artifact is not None else None,
+        "database_id": hashlib.sha256(schema.encode("utf-8")).hexdigest(),
     }
+    for candidate in response["candidate_diagnostics"]:
+        candidate["selected"] = candidate["candidate_id"] == response["selected_candidate_id"]
     response["interaction_id"] = history.save_interaction(request.question, response)
     return response
 
@@ -204,7 +236,7 @@ def delete_history() -> dict[str, str]:
 @app.post("/v1/feedback")
 def feedback(request: FeedbackRequest) -> dict[str, Any]:
     try:
-        history.save_feedback(request.interaction_id, request.label, request.confirmed)
+        history.save_feedback(request.interaction_id, request.label, request.confirmed, request.candidate_id)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except LookupError as exc:
