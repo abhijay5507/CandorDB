@@ -60,18 +60,18 @@ def test_gate_does_not_certify_empty_or_underpowered_calibration() -> None:
     assert few.certified is False
 
 
-def test_gate_certifies_only_when_upper_bound_meets_error_target() -> None:
+def test_row_level_gate_never_claims_database_independent_certification() -> None:
     gate = certify_threshold([0.95] * 200, [1] * 200)
 
-    assert gate.certified is True
-    assert gate.upper_error_bound <= 0.10
+    assert gate.certified is False
+    assert gate.upper_error_bound == 1.0
 
 
 def test_gate_selects_only_thresholds_with_simultaneous_risk_bound() -> None:
     probabilities = [0.9] * 200 + [0.4] * 300
     labels = [1] * 200 + [0] * 300
 
-    gate = certify_threshold(probabilities, labels)
+    gate = certify_threshold(probabilities, labels, database_groups=[f"db-{index}" for index in range(len(labels))])
 
     assert gate.certified is True
     assert gate.threshold == 0.9

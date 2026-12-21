@@ -28,6 +28,7 @@ def test_candidate_evaluation_labels_ordered_results_and_maps_features(tmp_path,
     )
     candidates = [
         "SELECT product_name FROM products ORDER BY revenue DESC",
+        "SELECT product_name FROM products WHERE revenue > 0 ORDER BY revenue DESC",
         "SELECT product_name FROM products ORDER BY revenue ASC",
     ]
     monkeypatch.setattr(evaluation, "generate_candidates", lambda *args, **kwargs: candidates)
@@ -36,10 +37,12 @@ def test_candidate_evaluation_labels_ordered_results_and_maps_features(tmp_path,
     summary = evaluation.evaluate_candidate_dataset(dataset_path, output_path)
 
     rows = [json.loads(line) for line in output_path.read_text(encoding="utf-8").splitlines()]
-    assert summary == {"questions": 1, "candidates": 2, "correct_candidates": 1, "candidate_accuracy": 0.5}
-    assert [row["label"] for row in rows] == [1, 0]
+    assert summary == {"questions": 1, "candidates": 3, "correct_candidates": 2, "candidate_accuracy": 2 / 3}
+    assert [row["label"] for row in rows] == [1, 1, 0]
     assert all(row["execution_success"] for row in rows)
     assert all(row["candidate_id"] == row["features"]["candidate_id"] for row in rows)
+    assert [row["selected"] for row in rows] == [True, False, False]
+    assert all(row["label_source"] == "benchmark" for row in rows)
 
 
 def test_candidate_evaluation_preserves_duplicates_for_unordered_results(tmp_path, monkeypatch) -> None:

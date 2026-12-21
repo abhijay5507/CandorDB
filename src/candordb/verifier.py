@@ -1,5 +1,7 @@
 from dataclasses import dataclass
 from math import log, sqrt
+import os
+from pathlib import Path
 import random
 from typing import Any
 
@@ -12,6 +14,46 @@ FEATURE_NAMES = (
     "subquery_count",
     "retrieval_overlap",
 )
+FEATURE_SCHEMA_VERSION = 1
+
+
+@dataclass(frozen=True)
+class SoftVotingVerifier:
+    models: tuple[Any, Any]
+
+    def predict_proba(self, features: Any) -> Any:
+        import numpy as np
+
+        probabilities = [model.predict_proba(features)[:, 1] for model in self.models]
+        positive = np.mean(probabilities, axis=0)
+        return np.column_stack((1 - positive, positive))
+
+
+def artifact_path() -> Path:
+    configured = os.getenv("CANDORDB_VERIFIER_PATH")
+    if configured:
+        return Path(configured).expanduser()
+    root = Path(os.getenv("LOCALAPPDATA", Path.home() / ".local")) / "CandorDB"
+    return root / "verifier.joblib"
+
+
+def load_artifact() -> dict[str, Any] | None:
+    path = artifact_path()
+    if not path.is_file():
+        return None
+    try:
+        import joblib
+
+        artifact = joblib.load(path)
+    except Exception:
+        return None
+    if not isinstance(artifact, dict) or artifact.get("feature_schema_version") != FEATURE_SCHEMA_VERSION:
+        return None
+    if tuple(artifact.get("feature_names", ())) != FEATURE_NAMES:
+        return None
+    if "model" not in artifact or not isinstance(artifact.get("threshold"), (int, float)):
+        return None
+    return artifact
 
 
 @dataclass(frozen=True)
@@ -118,31 +160,65 @@ def train_calibrated_verifier(features: list[dict[str, float]], labels: list[int
     return model, fit_indexes.tolist(), calibration_indexes.tolist()
 
 
-def certify_threshold(probabilities: list[float], labels: list[int], threshold: float | None = None, target_error: float = 0.10, confidence: float = 0.95) -> VerificationGate:
+def feature_vector(features: dict[str, Any]) -> list[float]:
+    return [float(features.get(name, 0.0)) for name in FEATURE_NAMES]
+
+
+def build_model(family: str, seed: int = 42) -> Any:
+    from sklearn.ensemble import RandomForestClassifier
+    from sklearn.linear_model import LogisticRegression
+
+    if family == "logistic_regression":
+        return LogisticRegression(max_iter=1000, class_weight="balanced", random_state=seed)
+    if family == "random_forest":
+        return RandomForestClassifier(n_estimators=200, min_samples_leaf=3, class_weight="balanced_subsample", random_state=seed, n_jobs=-1)
+    if family == "catboost":
+        try:
+            from catboost import CatBoostClassifier
+        except ImportError as exc:
+            raise RuntimeError("Install CandorDB with the verifier extra to compare CatBoost") from exc
+        return CatBoostClassifier(iterations=300, depth=5, learning_rate=0.04, loss_function="Logloss", verbose=False, random_seed=seed, allow_writing_files=False, thread_count=4)
+    raise ValueError(f"Unknown verifier model family: {family}")
+
+
+def grouped_risk_gate(probabilities: list[float], labels: list[int], databases: list[str], target_error: float = 0.10, confidence: float = 0.95, fixed_threshold: float | None = None) -> VerificationGate:
+    if not (len(probabilities) == len(labels) == len(databases)) or not probabilities:
+        raise ValueError("Probabilities, labels, and database groups must have equal nonzero lengths")
+    if any(not 0 <= probability <= 1 for probability in probabilities) or any(label not in {0, 1} for label in labels):
+        raise ValueError("Probabilities must be between zero and one and labels must be binary")
+    if not 0 < target_error <= 1 or not 0 < confidence < 1:
+        raise ValueError("Target error and confidence are outside their valid ranges")
+    thresholds = [fixed_threshold] if fixed_threshold is not None else sorted(set(probabilities))
+    adjustment = log(len(thresholds) / (1 - confidence))
+    options = []
+    for threshold in thresholds:
+        grouped: dict[str, list[int]] = {}
+        for probability, label, database in zip(probabilities, labels, databases, strict=True):
+            if probability >= threshold:
+                grouped.setdefault(database, []).append(label)
+        if len(grouped) < 20:
+            continue
+        group_risks = [sum(label == 0 for label in group) / len(group) for group in grouped.values()]
+        risk = sum(group_risks) / len(group_risks)
+        upper = min(1.0, risk + sqrt(adjustment / (2 * len(group_risks))))
+        accepted = sum(len(group) for group in grouped.values())
+        errors = sum(label == 0 for group in grouped.values() for label in group)
+        if upper <= target_error:
+            options.append((accepted, threshold, errors, upper))
+    if not options:
+        return VerificationGate(max(thresholds), False, 0, 0, 1.0, target_error, confidence)
+    accepted, threshold, errors, upper = max(options, key=lambda item: (item[0], -item[1]))
+    return VerificationGate(float(threshold), True, accepted, errors, upper, target_error, confidence)
+
+
+def certify_threshold(probabilities: list[float], labels: list[int], threshold: float | None = None, target_error: float = 0.10, confidence: float = 0.95, database_groups: list[str] | None = None) -> VerificationGate:
+    if database_groups is not None:
+        return grouped_risk_gate(probabilities, labels, database_groups, target_error, confidence, threshold)
     if len(probabilities) != len(labels) or any(label not in {0, 1} for label in labels):
         raise ValueError("Probabilities and binary labels must have the same length")
     if not 0 < target_error <= 1 or not 0 < confidence < 1:
         raise ValueError("Target error and confidence are outside their valid ranges")
     if any(not 0 <= probability <= 1 for probability in probabilities):
         raise ValueError("Probabilities must be between zero and one")
-    if not probabilities:
-        return VerificationGate(threshold if threshold is not None else 1.0, False, 0, 0, 1.0, target_error, confidence)
-    thresholds = [threshold] if threshold is not None else sorted(set(float(score) for score in probabilities))
-    adjustment = log(len(thresholds) / (1 - confidence))
-    certified_options = []
-    for candidate_threshold in thresholds:
-        accepted = [label for probability, label in zip(probabilities, labels, strict=True) if probability >= candidate_threshold]
-        if not accepted:
-            continue
-        errors = sum(label == 0 for label in accepted)
-        upper = min(1.0, errors / len(accepted) + sqrt(adjustment / (2 * len(accepted))))
-        if upper <= target_error:
-            certified_options.append((len(accepted), candidate_threshold, errors, upper))
-    if not certified_options:
-        selected_threshold = threshold if threshold is not None else max(probabilities)
-        accepted = [label for probability, label in zip(probabilities, labels, strict=True) if probability >= selected_threshold]
-        errors = sum(label == 0 for label in accepted)
-        upper = min(1.0, errors / len(accepted) + sqrt(adjustment / (2 * len(accepted)))) if accepted else 1.0
-        return VerificationGate(float(selected_threshold), False, len(accepted), errors, upper, target_error, confidence)
-    accepted_count, selected_threshold, errors, upper = max(certified_options, key=lambda option: (option[0], -option[1]))
-    return VerificationGate(float(selected_threshold), True, accepted_count, errors, upper, target_error, confidence)
+    selected_threshold = threshold if threshold is not None else max(probabilities, default=1.0)
+    return VerificationGate(float(selected_threshold), False, 0, 0, 1.0, target_error, confidence)

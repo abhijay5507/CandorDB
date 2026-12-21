@@ -210,6 +210,7 @@ def evaluate_candidate_dataset(
                     retrieval_context=schema,
                 )
                 feature_by_id = {item["candidate_id"]: item for item in outcome["features"]}
+                winner_id = outcome["winner"]["candidate_id"] if outcome["winner"] else None
                 for candidate in outcome["attempts"]:
                     candidate_result = candidate.get("result") or {}
                     correct = candidate["success"] and _candidate_result(
@@ -223,6 +224,10 @@ def evaluate_candidate_dataset(
                         "sql": candidate["sql"],
                         "execution_success": candidate["success"],
                         "error": candidate["error"],
+                        "result_group": candidate["group"],
+                        "group_size": candidate["group_size"],
+                        "selected": candidate["candidate_id"] == winner_id,
+                        "label_source": "benchmark",
                         "features": feature_by_id[candidate["candidate_id"]],
                         "label": int(correct),
                     })
@@ -234,6 +239,10 @@ def evaluate_candidate_dataset(
                     "sql": None,
                     "execution_success": False,
                     "error": type(exc).__name__,
+                    "result_group": None,
+                    "group_size": 0,
+                    "selected": False,
+                    "label_source": "benchmark",
                     "features": None,
                     "label": None,
                 })
