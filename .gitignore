@@ -17,3 +17,4 @@ htmlcov/
 report.md
 evaluation-results.jsonl
 README.md
+frontend/node_modules/

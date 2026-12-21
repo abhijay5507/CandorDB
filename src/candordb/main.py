@@ -5,11 +5,13 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from dotenv import load_dotenv
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import SQLAlchemyError
+from starlette.staticfiles import StaticFiles
 
 from candordb.ensemble import run_candidates
 from candordb.generation import GenerationError, generate_candidates, repair_sql
@@ -31,12 +33,16 @@ for configuration_path in configuration_paths():
 MAX_RESULT_ROWS = 100
 MAX_SCHEMA_COLUMNS = 500
 STATEMENT_TIMEOUT_MS = 3000
+FRONTEND_DIST = Path(__file__).resolve().parents[2] / "frontend" / "dist"
 
 app = FastAPI(
     title="CandorDB",
     version="0.1.0",
     telemetry={"tracing": False, "metrics": False, "logs": False, "operation_spans": False},
 )
+
+if (FRONTEND_DIST / "assets").is_dir():
+    app.mount("/assets", StaticFiles(directory=FRONTEND_DIST / "assets"), name="frontend-assets")
 
 
 class QueryRequest(BaseModel):
@@ -245,7 +251,10 @@ def feedback(request: FeedbackRequest) -> dict[str, Any]:
 
 
 @app.get("/")
-def home() -> dict[str, str]:
+def home() -> Any:
+    index_file = FRONTEND_DIST / "index.html"
+    if index_file.is_file():
+        return FileResponse(index_file)
     return {"application": "CandorDB", "interface": "terminal", "command": "candordb"}
 
 
