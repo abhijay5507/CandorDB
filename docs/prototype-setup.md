@@ -1,6 +1,6 @@
-# CandorDB terminal prototype
+# CandorDB local prototype
 
-CandorDB is an interactive Windows terminal application. It does not open a browser or require VS Code. Install it from PowerShell, then run `candordb` to ask questions in plain English.
+CandorDB is a local PostgreSQL question and answer prototype with a browser interface. Its API and data processing stay on your computer; the interface is served from the same local service. You do not need VS Code to use the built application.
 
 ## What you need
 
@@ -32,14 +32,34 @@ CandorDB only needs read access to the PostgreSQL database. Use a dedicated Post
    ```
 
 4. In `.env`, set `CANDORDB_READER_PASSWORD` to the password from step 2, set `DATABASE_URL` to your local database connection, and add your Gemini key to `GEMINI_API_KEY`. Save the file.
-5. Start CandorDB from PowerShell with `& ".venv\Scripts\python.exe" -m candordb.cli`. If you activate `.venv`, you can use the shorter `candordb` command.
-6. Enter a question at the `CandorDB>` prompt. Use `:help` to see the available commands and `:quit` to exit.
+5. Install the local web server support and start CandorDB from PowerShell:
+
+   ```powershell
+   & ".venv\Scripts\python.exe" -m pip install -e ".[web]"
+   & ".venv\Scripts\python.exe" -m uvicorn candordb.main:app --host 127.0.0.1 --port 8000
+   ```
+
+6. Open `http://127.0.0.1:8000` in a browser. The service binds to loopback and is not exposed to the local network.
+
+For frontend development, install Node.js 20.19 or newer, then use two PowerShell windows. In the first, start the backend command above. In the second:
+
+```powershell
+Set-Location frontend
+npm.cmd install
+npm.cmd run dev
+```
+
+Open `http://127.0.0.1:5173`. Vite forwards `/health` and `/v1` requests to the local backend. To run the production frontend through the backend, run `npm.cmd run build` from `frontend`, then start the backend and open `http://127.0.0.1:8000`.
+
+The original terminal command remains available with `& ".venv\Scripts\python.exe" -m candordb.cli`.
 
 The default connection URL in `.env.example` expects PostgreSQL on `localhost:5432`, database `candordb`, and user `candordb_reader`. If your server uses a different host, port, database, or password, update `DATABASE_URL`. Keep `.env` private; it contains your API key and database credentials.
 
 ## Schema retrieval
 
 Schema retrieval uses lexical matching by default. It normalizes common singular and plural forms, maps a small set of conservative synonyms, and uses typo matching for unmatched words of at least five characters. To use semantic table retrieval as well, set `CANDORDB_RETRIEVAL_MODE=hybrid`. Hybrid mode sends the question and table/column names and types to Gemini embeddings; it does not send database rows. Embedding request failures fall back to lexical retrieval. `CANDORDB_EMBEDDING_MODEL` defaults to `gemini-embedding-001` and can be changed to another compatible Gemini embedding model.
+
+To evaluate retrieval on the repository's synthetic multi-schema fixture, run `python -m candordb.retrieval_evaluation`. This reports lexical Precision@5, Recall@5, MRR, and latency without network access. To compare hybrid retrieval using real Gemini embeddings, run `python -m candordb.retrieval_evaluation --live`; this explicitly sends the fixture questions and synthetic schema descriptions to Gemini and reports embedding requests, cache reuse, fallbacks, and hybrid metrics. Set `GEMINI_API_KEY` and optionally `CANDORDB_EMBEDDING_MODEL` in `.env` first. The fixture results are not a real-world benchmark.
 
 Local question history is stored under `data`. Use `:history` to view it and `:clear` to remove it.
 

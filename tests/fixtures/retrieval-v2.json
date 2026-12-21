@@ -1,0 +1,95 @@
+{
+  "schemas": {
+    "retail": {
+      "tables": {
+        "orders": [["order_id", "integer"], ["customer_id", "integer"], ["order_date", "timestamp"], ["total_amount", "numeric"], ["status", "text"]],
+        "order_items": [["order_id", "integer"], ["product_id", "integer"], ["quantity", "integer"], ["unit_price", "numeric"]],
+        "products": [["product_id", "integer"], ["product_name", "text"], ["category_id", "integer"], ["supplier_id", "integer"], ["sku", "text"]],
+        "customers": [["customer_id", "integer"], ["full_name", "text"], ["email", "text"]],
+        "categories": [["category_id", "integer"], ["category_name", "text"]],
+        "payments": [["payment_id", "integer"], ["order_id", "integer"], ["amount", "numeric"], ["payment_method", "text"]],
+        "shipments": [["shipment_id", "integer"], ["order_id", "integer"], ["carrier", "text"], ["delivery_status", "text"]],
+        "returns": [["return_id", "integer"], ["order_id", "integer"], ["product_id", "integer"], ["reason", "text"]],
+        "suppliers": [["supplier_id", "integer"], ["company_name", "text"]],
+        "inventory": [["product_id", "integer"], ["warehouse_id", "integer"], ["stock_quantity", "integer"]],
+        "warehouses": [["warehouse_id", "integer"], ["region", "text"]]
+      },
+      "relationships": [["orders", "customers"], ["order_items", "orders"], ["order_items", "products"], ["products", "categories"], ["products", "suppliers"], ["payments", "orders"], ["shipments", "orders"], ["returns", "orders"], ["returns", "products"], ["inventory", "products"], ["inventory", "warehouses"]]
+    },
+    "support": {
+      "tables": {
+        "support_tickets": [["ticket_id", "integer"], ["customer_id", "integer"], ["agent_id", "integer"], ["status", "text"], ["subject", "text"], ["priority", "text"]],
+        "support_agents": [["agent_id", "integer"], ["full_name", "text"], ["team", "text"]],
+        "support_customers": [["customer_id", "integer"], ["full_name", "text"], ["email", "text"]],
+        "ticket_messages": [["message_id", "integer"], ["ticket_id", "integer"], ["author_type", "text"], ["body", "text"]],
+        "ticket_tags": [["ticket_id", "integer"], ["tag_name", "text"]],
+        "service_levels": [["priority", "text"], ["response_minutes", "integer"]]
+      },
+      "relationships": [["support_tickets", "support_agents"], ["support_tickets", "support_customers"], ["ticket_messages", "support_tickets"], ["ticket_tags", "support_tickets"], ["support_tickets", "service_levels"]]
+    },
+    "finance": {
+      "tables": {
+        "accounts": [["account_id", "integer"], ["account_name", "text"], ["owner_name", "text"], ["balance", "numeric"]],
+        "transactions": [["transaction_id", "integer"], ["account_id", "integer"], ["merchant_id", "integer"], ["category_id", "integer"], ["amount", "numeric"], ["transacted_at", "timestamp"]],
+        "merchants": [["merchant_id", "integer"], ["merchant_name", "text"], ["industry", "text"]],
+        "expense_categories": [["category_id", "integer"], ["category_name", "text"]],
+        "statements": [["statement_id", "integer"], ["account_id", "integer"], ["period_start", "date"], ["period_end", "date"]],
+        "transfer_events": [["transfer_id", "integer"], ["source_account_id", "integer"], ["target_account_id", "integer"], ["amount", "numeric"]]
+      },
+      "relationships": [["transactions", "accounts"], ["transactions", "merchants"], ["transactions", "expense_categories"], ["statements", "accounts"], ["transfer_events", "accounts"]]
+    },
+    "library": {
+      "tables": {
+        "books": [["book_id", "integer"], ["title", "text"], ["publisher_id", "integer"]],
+        "authors": [["author_id", "integer"], ["full_name", "text"]],
+        "book_authors": [["book_id", "integer"], ["author_id", "integer"]],
+        "loans": [["loan_id", "integer"], ["book_id", "integer"], ["member_id", "integer"], ["due_date", "date"], ["returned_at", "date"]],
+        "members": [["member_id", "integer"], ["full_name", "text"], ["email", "text"]],
+        "publishers": [["publisher_id", "integer"], ["publisher_name", "text"]],
+        "branches": [["branch_id", "integer"], ["branch_name", "text"]]
+      },
+      "relationships": [["book_authors", "books"], ["book_authors", "authors"], ["loans", "books"], ["loans", "members"], ["books", "publishers"]]
+    }
+  },
+  "questions": [
+    {"schema": "retail", "question": "Show the total amount for each order", "relevant_tables": ["orders"]},
+    {"schema": "retail", "question": "Which customers bought each product and in what quantity?", "relevant_tables": ["customers", "orders", "order_items", "products"]},
+    {"schema": "retail", "question": "List items in every category", "relevant_tables": ["products", "categories"]},
+    {"schema": "retail", "question": "Find clients and their purchases", "relevant_tables": ["customers", "orders", "order_items"]},
+    {"schema": "retail", "question": "Which products have low stock in each warehouse?", "relevant_tables": ["products", "inventory", "warehouses"]},
+    {"schema": "retail", "question": "How much income did each sale collect?", "relevant_tables": ["orders", "payments"]},
+    {"schema": "retail", "question": "Which items generated the most revenue?", "relevant_tables": ["products", "order_items"]},
+    {"schema": "retail", "question": "Show the delivery status of orders", "relevant_tables": ["orders", "shipments"]},
+    {"schema": "retail", "question": "List returned products and the reason for each return", "relevant_tables": ["returns", "products", "orders"]},
+    {"schema": "retail", "question": "Which vendor supplies each product?", "relevant_tables": ["suppliers", "products"]},
+    {"schema": "retail", "question": "Find the email address for the customer who placed order 42", "relevant_tables": ["customers", "orders"]},
+    {"schema": "retail", "question": "How much was collected by each payment method?", "relevant_tables": ["payments"]},
+    {"schema": "retail", "question": "Compare weekly sales totals", "relevant_tables": ["orders"]},
+    {"schema": "retail", "question": "Find prodcut names on order line items", "relevant_tables": ["products", "order_items"]},
+    {"schema": "retail", "question": "What is the stock count by region?", "relevant_tables": ["inventory", "warehouses"]},
+    {"schema": "support", "question": "Show unresolved support cases", "relevant_tables": ["support_tickets"]},
+    {"schema": "support", "question": "Which support agent handles the most tickets?", "relevant_tables": ["support_agents", "support_tickets"]},
+    {"schema": "support", "question": "Show the conversation messages for ticket 18", "relevant_tables": ["ticket_messages", "support_tickets"]},
+    {"schema": "support", "question": "Which customer has submitted the most cases?", "relevant_tables": ["support_customers", "support_tickets"]},
+    {"schema": "support", "question": "Find urgent tickets opened yesterday", "relevant_tables": ["support_tickets"]},
+    {"schema": "support", "question": "List the names of agents on the billing team", "relevant_tables": ["support_agents"]},
+    {"schema": "support", "question": "Which client requested a refund and what did they write?", "relevant_tables": ["support_customers", "support_tickets", "ticket_messages"]},
+    {"schema": "support", "question": "Measure response time by support representative", "relevant_tables": ["support_agents", "support_tickets", "ticket_messages"]},
+    {"schema": "support", "question": "Show cases tagged as account access", "relevant_tables": ["ticket_tags", "support_tickets"]},
+    {"schema": "support", "question": "How many open tickets are beyond their response target?", "relevant_tables": ["support_tickets", "service_levels"]},
+    {"schema": "support", "question": "Show recent activity on support cases", "relevant_tables": ["support_tickets", "ticket_messages"]},
+    {"schema": "finance", "question": "Which account owner has the largest balance?", "relevant_tables": ["accounts"]},
+    {"schema": "finance", "question": "Show transactions grouped by merchant", "relevant_tables": ["transactions", "merchants"]},
+    {"schema": "finance", "question": "How much did we spend on travel?", "relevant_tables": ["transactions", "expense_categories"]},
+    {"schema": "finance", "question": "Find account activity during the previous month", "relevant_tables": ["transactions", "accounts"]},
+    {"schema": "finance", "question": "Which businesses received the most earnings?", "relevant_tables": ["merchants", "transactions"]},
+    {"schema": "finance", "question": "List statement periods for every account", "relevant_tables": ["statements", "accounts"]},
+    {"schema": "finance", "question": "Show the largest transaction amounts", "relevant_tables": ["transactions"]},
+    {"schema": "finance", "question": "Compare card purchases across dining categories", "relevant_tables": ["transactions", "expense_categories"]},
+    {"schema": "finance", "question": "Show money moved between accounts", "relevant_tables": ["transfer_events", "accounts"]},
+    {"schema": "library", "question": "Which books are overdue and who borrowed them?", "relevant_tables": ["loans", "books", "members"]},
+    {"schema": "library", "question": "What did people borrow and fail to bring back?", "relevant_tables": ["loans", "books", "members"]},
+    {"schema": "library", "question": "Find titles written by each author", "relevant_tables": ["books", "book_authors", "authors"]},
+    {"schema": "library", "question": "Which publisher released the most books?", "relevant_tables": ["publishers", "books"]}
+  ]
+}

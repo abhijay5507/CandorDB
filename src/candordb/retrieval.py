@@ -30,9 +30,14 @@ SYNONYM_GROUPS = (
 NON_PLURAL_ENDINGS = ("ss", "us", "is")
 NON_PLURAL_WORDS = {"series", "species"}
 _SCHEMA_EMBEDDING_CACHE: OrderedDict[tuple[str, str], dict[str, tuple[float, ...]]] = OrderedDict()
+_EMBEDDING_STATS = {"api_calls": 0, "schema_cache_hits": 0, "schema_cache_misses": 0, "fallbacks": 0}
 _SYNONYM_CANONICAL = {
     term: min(group) for group in SYNONYM_GROUPS for term in group
 }
+
+
+def retrieval_stats() -> dict[str, int]:
+    return dict(_EMBEDDING_STATS)
 
 
 def normalize_token(token: str) -> str:
@@ -197,6 +202,7 @@ def _embedding_vectors(
         api_key = os.getenv("GEMINI_API_KEY", "").strip()
         if not api_key:
             raise RuntimeError("GEMINI_API_KEY is not configured")
+        _EMBEDDING_STATS["api_calls"] += 1
         with genai.Client(
             api_key=api_key,
             http_options=types.HttpOptions(timeout=10000),
@@ -236,8 +242,10 @@ def _schema_vectors(
     cache_key = model, fingerprint
     cached = _SCHEMA_EMBEDDING_CACHE.get(cache_key)
     if cached is not None:
+        _EMBEDDING_STATS["schema_cache_hits"] += 1
         _SCHEMA_EMBEDDING_CACHE.move_to_end(cache_key)
         return cached
+    _EMBEDDING_STATS["schema_cache_misses"] += 1
     descriptions = _table_descriptions(tables, relationships)
     names = sorted(descriptions)
     vectors = _embedding_vectors(
@@ -341,6 +349,7 @@ def retrieve_table_names(
             semantic_scores = _semantic_scores(question, tables, relationships, model, embedder)
             ranked_tables = _hybrid_rankings(lexical_scores, semantic_scores)
         except Exception:
+            _EMBEDDING_STATS["fallbacks"] += 1
             ranked_tables = _rank_scores(lexical_scores)
     return _select_tables(ranked_tables, tables, relationships)
 
