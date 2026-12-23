@@ -114,6 +114,37 @@ describe("CandorDB local application", () => {
     expect((await screen.findByRole("alert")).textContent).toContain("CandorDB could not read the database schema")
   })
 
+  it("explains Gemini timeouts and only retries after a manual click", async () => {
+    vi.mocked(api.askQuestion)
+      .mockRejectedValueOnce(new Error("Gemini request timed out. Try again shortly."))
+      .mockResolvedValueOnce(warningResponse)
+    const user = userEvent.setup()
+    render(<App />)
+    await user.click(screen.getByRole("button", { name: /new query/i }))
+    await user.type(screen.getByLabelText("Your question"), "Count orders")
+    await user.click(screen.getByRole("button", { name: /run query/i }))
+
+    expect(await screen.findByText(/Gemini took too long to respond/i)).toBeTruthy()
+    expect(api.askQuestion).toHaveBeenCalledTimes(1)
+    expect(screen.queryByText("Thinking through your question")).toBeNull()
+    await user.click(screen.getByRole("button", { name: "Retry question" }))
+    expect(await screen.findByRole("heading", { name: "Needs review" })).toBeTruthy()
+    expect(api.askQuestion).toHaveBeenCalledTimes(2)
+    expect(api.askQuestion).toHaveBeenNthCalledWith(2, "Count orders")
+  })
+
+  it("explains Gemini authentication configuration failures", async () => {
+    vi.mocked(api.askQuestion).mockRejectedValue(new Error("Gemini authentication failed. Check the local GEMINI_API_KEY configuration."))
+    const user = userEvent.setup()
+    render(<App />)
+    await user.click(screen.getByRole("button", { name: /new query/i }))
+    await user.type(screen.getByLabelText("Your question"), "Count orders")
+    await user.click(screen.getByRole("button", { name: /run query/i }))
+
+    expect(await screen.findByText(/Gemini authentication is not configured correctly/i)).toBeTruthy()
+    expect(screen.getByRole("button", { name: "Retry question" })).toBeTruthy()
+  })
+
   it("labels warnings as needing review and submits candidate-specific feedback", async () => {
     const user = userEvent.setup()
     render(<App />)

@@ -31,6 +31,11 @@ function errorMessage(error: unknown): string {
   if (error.message.includes("DATABASE_URL is not configured")) return "The database is not configured. Check DATABASE_URL in your local .env file."
   if (error.message.includes("Database is unavailable")) return "PostgreSQL is not available. Check that it is running and DATABASE_URL is correct."
   if (error.message.includes("Could not read database schema")) return "CandorDB could not read the database schema. Check the reader role permissions."
+  if (error.message.includes("Gemini request timed out")) return "Gemini took too long to respond. Check your connection, then retry the question."
+  if (error.message.includes("Gemini rate limit")) return "Gemini is rate limited right now. Wait briefly, then retry the question."
+  if (error.message.includes("Gemini is temporarily unavailable") || error.message.includes("Could not connect to Gemini")) return "Gemini is temporarily unavailable. Check your connection, then retry the question."
+  if (error.message.includes("Gemini authentication failed") || error.message.includes("GEMINI_API_KEY is required")) return "Gemini authentication is not configured correctly. Check GEMINI_API_KEY in your local .env file."
+  if (error.message.includes("Gemini model") || error.message.includes("Gemini rejected the request configuration") || error.message.includes("CANDORDB_GEMINI_")) return "Gemini model or request settings need attention. Check GEMINI_MODEL and the CANDORDB_GEMINI settings in your local .env file."
   return error.message
 }
 
@@ -46,6 +51,7 @@ function App() {
   const [question, setQuestion] = useState("")
   const [response, setResponse] = useState<AskResponse | null>(null)
   const [requestError, setRequestError] = useState("")
+  const [retryQuestion, setRetryQuestion] = useState("")
   const [asking, setAsking] = useState(false)
   const [history, setHistory] = useState<HistoryRecord[]>([])
   const [historyLoading, setHistoryLoading] = useState(false)
@@ -71,12 +77,11 @@ function App() {
       .finally(() => setHistoryLoading(false))
   }, [page])
 
-  async function submitQuestion(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    const submittedQuestion = question.trim()
+  async function runQuestion(submittedQuestion: string) {
     if (!submittedQuestion || asking) return
     setAsking(true)
     setRequestError("")
+    setRetryQuestion("")
     setResponse(null)
     setFeedbackMessage("")
     setHistorySelection(null)
@@ -85,9 +90,19 @@ function App() {
       setResponse(await askQuestion(submittedQuestion))
     } catch (error) {
       setRequestError(errorMessage(error))
+      setRetryQuestion(submittedQuestion)
     } finally {
       setAsking(false)
     }
+  }
+
+  async function submitQuestion(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    await runQuestion(question.trim())
+  }
+
+  function retryFailedQuestion() {
+    if (retryQuestion) void runQuestion(retryQuestion)
   }
 
   async function chooseFeedback(label: "correct" | "incorrect" | "unsure") {
@@ -162,13 +177,14 @@ function App() {
               setQuestion={setQuestion}
               submitQuestion={submitQuestion}
               requestError={requestError}
+              retryQuestion={retryQuestion ? retryFailedQuestion : undefined}
             />
           )}
           {page === "query" && (
             <section className="page-stack">
               <div className="page-intro"><span className="eyebrow">ASK YOUR DATABASE</span><h1>What would you like to know?</h1><p>Ask in plain English. CandorDB will draft and run a read-only PostgreSQL query.</p></div>
               <QuestionForm asking={asking} question={question} setQuestion={setQuestion} onSubmit={submitQuestion} />
-              {requestError && <div className="alert alert-error" role="alert">{requestError}</div>}
+              {requestError && <RequestError message={requestError} onRetry={retryQuestion ? retryFailedQuestion : undefined} />}
               {asking && <LoadingState />}
               {response && <QueryResult response={response} feedbackMessage={feedbackMessage} feedbackLoading={feedbackLoading} onFeedback={chooseFeedback} />}
             </section>
@@ -213,15 +229,20 @@ function Dashboard(props: {
   setQuestion: (value: string) => void
   submitQuestion: (event: FormEvent<HTMLFormElement>) => void
   requestError: string
+  retryQuestion?: () => void
 }) {
   return (
     <section className="dashboard page-stack">
       <div className="welcome-row"><div><span className="eyebrow">YOUR LOCAL DATA WORKSPACE</span><h1>Good questions start here.</h1><p>Explore your PostgreSQL data with plain English and inspect every query before you trust its result.</p></div><div className="welcome-art" aria-hidden="true"><span className="art-orbit orbit-one" /><span className="art-orbit orbit-two" /><span className="art-core">C</span><span className="art-node node-one" /><span className="art-node node-two" /><span className="art-node node-three" /></div></div>
       <div className={`status-card status-${props.connection}`}><div className="status-icon">{props.connection === "connected" ? "✓" : props.connection === "checking" ? "…" : "!"}</div><div><strong>{connectionMessage(props.connection)}</strong><p>{props.connection === "connected" ? "CandorDB can read the configured PostgreSQL schema." : props.connection === "checking" ? "Checking the local API and PostgreSQL connection." : props.connection === "not-configured" ? "Set DATABASE_URL in your local .env file, then restart the backend." : props.connection === "unavailable" ? "Start PostgreSQL and check the local database settings." : "Start the CandorDB backend at 127.0.0.1:8000."}</p></div><span className="status-check">{props.connection === "connected" ? "READY" : "LOCAL"}</span></div>
-      <div className="query-card"><div className="card-heading"><div><span className="eyebrow">NATURAL LANGUAGE QUERY</span><h2>Ask your database</h2></div><span className="read-only-chip">READ ONLY</span></div><QuestionForm asking={props.asking} question={props.question} setQuestion={props.setQuestion} onSubmit={props.submitQuestion} compact /><div className="examples"><span>Try asking</span>{examples.map(example => <button key={example} type="button" onClick={() => props.setQuestion(example)}>{example}<span>↗</span></button>)}</div>{props.requestError && <div className="alert alert-error" role="alert">{props.requestError}</div>}</div>
+      <div className="query-card"><div className="card-heading"><div><span className="eyebrow">NATURAL LANGUAGE QUERY</span><h2>Ask your database</h2></div><span className="read-only-chip">READ ONLY</span></div><QuestionForm asking={props.asking} question={props.question} setQuestion={props.setQuestion} onSubmit={props.submitQuestion} compact /><div className="examples"><span>Try asking</span>{examples.map(example => <button key={example} type="button" onClick={() => props.setQuestion(example)}>{example}<span>↗</span></button>)}</div>{props.requestError && <RequestError message={props.requestError} onRetry={props.retryQuestion} />}</div>
       <div className="feature-row"><div className="feature-card"><span className="feature-icon feature-blue">⌕</span><h3>Ask naturally</h3><p>Describe the data you need without writing SQL by hand.</p></div><div className="feature-card"><span className="feature-icon feature-green">⛨</span><h3>Review every answer</h3><p>See the generated SQL, result rows, and candidate agreement.</p></div><div className="feature-card"><span className="feature-icon feature-violet">⌂</span><h3>Stay local</h3><p>Your database results stay on this computer.</p></div></div>
     </section>
   )
+}
+
+function RequestError({ message, onRetry }: { message: string; onRetry?: () => void }) {
+  return <div className="alert alert-error" role="alert"><span>{message}</span>{onRetry && <button className="alert-retry" type="button" onClick={onRetry}>Retry question</button>}</div>
 }
 
 function QuestionForm({ asking, question, setQuestion, onSubmit, compact = false }: {
