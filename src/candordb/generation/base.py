@@ -5,6 +5,10 @@ class GenerationError(Exception):
     pass
 
 
+class TransientGenerationError(GenerationError):
+    pass
+
+
 class ProviderConfigurationError(GenerationError):
     pass
 

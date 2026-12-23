@@ -77,19 +77,53 @@ def test_repair_runs_once_only_after_candidates_fail_and_is_revalidated() -> Non
             raise RuntimeError("syntax")
         return {"rows": [], "columns": [], "truncated": False}
 
-    outcome = run_candidates(["SELECT FROM"], execute, "postgres", repair=lambda: repairs.append(1) or "SELECT 1")
+    outcome = run_candidates(["SELECT FROM"], execute, "postgres", repair=lambda error: repairs.append(error) or "SELECT 1")
 
-    assert repairs == [1]
+    assert len(repairs) == 1
+    assert "validation rejected" in repairs[0]
     assert executions == ["SELECT 1"]
     assert outcome["repair_attempted"] is True
 
 
 def test_unsafe_repair_is_never_executed() -> None:
     executions = []
-    outcome = run_candidates(["SELECT FROM"], lambda sql: executions.append(sql), "postgres", repair=lambda: "DELETE FROM public.items")
+    outcome = run_candidates(["SELECT FROM"], lambda sql: executions.append(sql), "postgres", repair=lambda error: "DELETE FROM public.items")
 
     assert executions == []
     assert outcome["winner"] is None
+    assert outcome["repair_attempted"] is True
+
+
+def test_repair_receives_safe_failure_context_without_database_error_text() -> None:
+    repair_context = []
+
+    def execute(sql):
+        raise RuntimeError("private value from a database row")
+
+    outcome = run_candidates(
+        ["SELECT 1"],
+        execute,
+        "postgres",
+        repair=lambda error: repair_context.append(error) or "SELECT 1",
+    )
+
+    assert outcome["repair_attempted"] is True
+    assert "RuntimeError" in repair_context[0]
+    assert "private value" not in repair_context[0]
+
+
+def test_repair_receives_safe_database_timeout_category() -> None:
+    from fastapi import HTTPException
+
+    repair_context = []
+    outcome = run_candidates(
+        ["SELECT 1"],
+        lambda sql: (_ for _ in ()).throw(HTTPException(status_code=504, detail="Query exceeded the execution time limit")),
+        "postgres",
+        repair=lambda error: repair_context.append(error) or "SELECT 1",
+    )
+
+    assert "execution time limit" in repair_context[0]
     assert outcome["repair_attempted"] is True
 
 

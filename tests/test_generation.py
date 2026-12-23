@@ -1,3 +1,5 @@
+import json
+import os
 import sys
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -5,10 +7,11 @@ from unittest.mock import MagicMock
 import pytest
 from sqlalchemy import create_engine, event
 
-from candordb import evaluation, main
+from candordb import configuration, evaluation, main
 from candordb.generation import (
     GenerationError,
     ProviderConfigurationError,
+    TransientGenerationError,
     generate_sql,
     get_generator,
 )
@@ -49,6 +52,151 @@ def test_gemini_preserves_candidates_for_downstream_validation(monkeypatch: pyte
     assert "items: id" in call["input"]
     assert "count items" in call["input"]
     assert "result rows" not in call["input"]
+    assert "same question" in call["input"]
+    assert "Vary the valid query approach" in call["input"]
+    assert "do not change the requested meaning" in call["input"]
+
+
+@pytest.mark.parametrize(
+    ("question", "schema", "sql", "prompt_terms"),
+    [
+        (
+            "Show order and customer names",
+            "orders: id, customer_id\ncustomers: id, name\nForeign keys: orders -> customers",
+            "SELECT customers.name FROM orders JOIN customers ON orders.customer_id = customers.id",
+            ("foreign-key relationships", "listed tables and columns"),
+        ),
+        (
+            "What is total revenue by category?",
+            "products: category, revenue",
+            "SELECT category, SUM(revenue) FROM products GROUP BY category",
+            ("aggregation", "grouping"),
+        ),
+        (
+            "How many orders were placed in 2024?",
+            "orders: ordered_on",
+            "SELECT COUNT(*) FROM orders WHERE ordered_on >= '2024-01-01' AND ordered_on < '2025-01-01'",
+            ("filters", "sqlite syntax"),
+        ),
+    ],
+)
+def test_generation_prompt_preserves_join_aggregation_and_date_intent(
+    monkeypatch: pytest.MonkeyPatch, question: str, schema: str, sql: str, prompt_terms: tuple[str, ...]
+) -> None:
+    client = mock_gemini_client(monkeypatch, json.dumps({"sql": sql}))
+    provider = gemini.GeminiProvider(model_name="test-model", api_key="test-key")
+
+    assert provider.generate_sql(question, schema, "sqlite") == sql
+    prompt = client.interactions.create.call_args.kwargs["input"].casefold()
+    assert question.casefold() in prompt
+    assert json.dumps(schema, ensure_ascii=False).casefold() in prompt
+    assert all(term in prompt for term in prompt_terms)
+
+
+def test_repair_prompt_includes_question_schema_and_sanitized_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    sql = "SELECT name FROM customers WHERE active = 1"
+    client = mock_gemini_client(monkeypatch, json.dumps({"sql": sql}))
+    provider = gemini.GeminiProvider(model_name="test-model", api_key="test-key")
+
+    repaired = provider.repair_sql(
+        "List active customers",
+        "customers: name, active",
+        "postgres",
+        "The database rejected a candidate query.",
+    )
+
+    prompt = client.interactions.create.call_args.kwargs["input"]
+    assert repaired == sql
+    assert "List active customers" in prompt
+    assert "customers: name, active" in prompt
+    assert "sanitized_failure_summary" in prompt
+    assert "The database rejected a candidate query." in prompt
+
+
+def test_gemini_retry_configuration_uses_sdk_http_options(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CANDORDB_GEMINI_TIMEOUT_MS", "45000")
+    monkeypatch.setenv("CANDORDB_GEMINI_RETRY_ATTEMPTS", "3")
+    monkeypatch.setenv("CANDORDB_GEMINI_RETRY_INITIAL_DELAY", "0.5")
+    monkeypatch.setenv("CANDORDB_GEMINI_RETRY_MAX_DELAY", "4")
+    mock_gemini_client(monkeypatch)
+
+    gemini.GeminiProvider(api_key="test-key")
+
+    http_options = gemini.genai.Client.call_args.kwargs["http_options"]
+    retry_options = http_options.retry_options
+    assert http_options.timeout == 45000
+    assert retry_options.attempts == 3
+    assert retry_options.initial_delay == 0.5
+    assert retry_options.max_delay == 4
+    assert retry_options.exp_base == 2
+    assert retry_options.jitter == 1
+    assert 408 in retry_options.http_status_codes
+    assert 429 in retry_options.http_status_codes
+    assert 503 in retry_options.http_status_codes
+    assert 400 not in retry_options.http_status_codes
+    assert 401 not in retry_options.http_status_codes
+
+
+def test_gemini_retry_configuration_is_bounded_and_validated(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CANDORDB_GEMINI_RETRY_ATTEMPTS", "6")
+    mock_gemini_client(monkeypatch)
+
+    with pytest.raises(ProviderConfigurationError, match="between 1 and 5"):
+        gemini.GeminiProvider(api_key="test-key")
+
+
+@pytest.mark.parametrize(
+    ("error", "error_type", "message"),
+    [
+        (TimeoutError("timeout"), TransientGenerationError, "timed out"),
+        (type("RateLimit", (Exception,), {"code": 429})("rate"), TransientGenerationError, "rate limit"),
+        (type("Unavailable", (Exception,), {"code": 503})("server"), TransientGenerationError, "temporarily unavailable"),
+        (ConnectionError("offline"), TransientGenerationError, "connect to Gemini"),
+        (type("Unauthorized", (Exception,), {"code": 401})("secret"), ProviderConfigurationError, "authentication failed"),
+        (type("UnknownModel", (Exception,), {"code": 404})("secret"), ProviderConfigurationError, "model was not found"),
+    ],
+)
+def test_gemini_errors_are_classified_safely(error, error_type, message) -> None:
+    with pytest.raises(error_type, match=message) as captured:
+        gemini.GeminiProvider._raise_request_error(error)
+    assert "secret" not in str(captured.value)
+    assert captured.value.__cause__ is error
+
+
+def test_gemini_client_is_reused_and_closed_for_provider_lifecycle(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = MagicMock()
+    client.interactions.create.side_effect = [
+        SimpleNamespace(output_text='{"sql":"SELECT 1"}'),
+        SimpleNamespace(output_text='{"sql":["SELECT 1","SELECT 2","SELECT 3","SELECT 4","SELECT 5"]}'),
+    ]
+    factory = MagicMock(return_value=client)
+    monkeypatch.setattr(gemini.genai, "Client", factory)
+    provider = gemini.GeminiProvider(api_key="test-key")
+
+    assert provider.generate_sql("question", "items: id", "sqlite") == "SELECT 1"
+    assert provider.generate_candidates("question", "items: id", "sqlite") == [
+        "SELECT 1", "SELECT 2", "SELECT 3", "SELECT 4", "SELECT 5"
+    ]
+    provider.close()
+    provider.close()
+
+    factory.assert_called_once()
+    assert client.interactions.create.call_count == 2
+    client.close.assert_called_once()
+
+
+def test_configuration_loading_preserves_exported_values(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    application = tmp_path / "application.env"
+    checkout = tmp_path / "checkout.env"
+    application.write_text("GEMINI_MODEL=from-app\nCANDORDB_GEMINI_TIMEOUT_MS=45000\n", encoding="utf-8")
+    checkout.write_text("GEMINI_MODEL=from-checkout\n", encoding="utf-8")
+    monkeypatch.setattr(configuration, "configuration_paths", lambda: (application, checkout))
+    monkeypatch.setenv("GEMINI_MODEL", "from-shell")
+
+    configuration.load_configuration()
+
+    assert os.environ["GEMINI_MODEL"] == "from-shell"
+    assert os.environ["CANDORDB_GEMINI_TIMEOUT_MS"] == "45000"
 
 
 def test_gemini_requires_api_key(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -138,11 +286,17 @@ def create_test_engine():
     return engine
 
 
+class DummyGenerator:
+    def close(self) -> None:
+        pass
+
+
 def test_ask_executes_generated_sql_through_restricted_executor(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     engine = create_test_engine()
     monkeypatch.setattr(main, "get_schema_context", lambda question: "items: name")
-    monkeypatch.setattr(main, "generate_candidates", lambda question, schema, dialect, count: ["SELECT name FROM items"] * count)
-    monkeypatch.setattr(main, "repair_sql", lambda question, schema, dialect: "SELECT name FROM items")
+    monkeypatch.setattr(main, "get_generator", lambda: DummyGenerator())
+    monkeypatch.setattr(main, "generate_candidates", lambda question, schema, dialect, count, generator=None: ["SELECT name FROM items"] * count)
+    monkeypatch.setattr(main, "repair_sql", lambda question, schema, dialect, error_summary="", generator=None: "SELECT name FROM items")
     monkeypatch.setattr(main, "get_database_url", lambda: "sqlite-test")
     monkeypatch.setattr(main, "get_database_engine", lambda database_url: engine)
     monkeypatch.setenv("METADATA_DATABASE_URL", f"sqlite:///{(tmp_path / 'history.sqlite3').as_posix()}")
@@ -164,7 +318,8 @@ def test_ask_explains_tied_result_groups_and_keeps_candidate_details(monkeypatch
     sql_statements = [f"SELECT {index} AS value" for index in range(1, 6)]
     row_values = {sql: value for sql, value in zip(sql_statements, [1, 1, 2, 2, 3], strict=True)}
     monkeypatch.setattr(main, "get_schema_context", lambda question: "products: id, product_name")
-    monkeypatch.setattr(main, "generate_candidates", lambda question, schema, dialect, count: sql_statements)
+    monkeypatch.setattr(main, "get_generator", lambda: DummyGenerator())
+    monkeypatch.setattr(main, "generate_candidates", lambda question, schema, dialect, count, generator=None: sql_statements)
     monkeypatch.setattr(
         main,
         "execute_query",

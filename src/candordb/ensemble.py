@@ -34,13 +34,14 @@ def _has_order_by(sql: str, dialect: str) -> bool:
     return isinstance(statement, exp.Select) and statement.args.get("order") is not None
 
 
-def _candidate_record(candidate_id: str, sql: str, success: bool, result: dict[str, Any] | None = None, error: str | None = None, stage: str | None = None, group: str | None = None) -> dict[str, Any]:
+def _candidate_record(candidate_id: str, sql: str, success: bool, result: dict[str, Any] | None = None, error: str | None = None, stage: str | None = None, group: str | None = None, repair_hint: str | None = None) -> dict[str, Any]:
     return {
         "candidate_id": candidate_id,
         "sql": sql,
         "success": success,
         "stage": stage,
         "error": error,
+        "repair_hint": repair_hint,
         "result": result,
         "group": group,
     }
@@ -50,7 +51,7 @@ def run_candidates(
     candidates: list[str],
     execute: Callable[[str], dict[str, Any]],
     dialect: str,
-    repair: Callable[[], str] | None = None,
+    repair: Callable[[str], str] | None = None,
     retrieval_overlap: float = 0.0,
     retrieval_context: str = "",
 ) -> dict[str, Any]:
@@ -72,7 +73,10 @@ def run_candidates(
             attempts.append(candidate)
             result_groups.setdefault(key, []).append(candidate)
         except Exception as exc:
-            attempts.append(_candidate_record(f"candidate-{index}", sql, False, error=type(exc).__name__, stage=stage))
+            attempts.append(_candidate_record(
+                f"candidate-{index}", sql, False, error=type(exc).__name__, stage=stage,
+                repair_hint=_safe_failure_hint(exc, stage),
+            ))
 
     repaired = False
     if not evaluated and repair is not None:
@@ -80,7 +84,8 @@ def run_candidates(
         sql = "<repair>"
         stage = "repair"
         try:
-            sql = repair()
+            error_summary = _repair_error_summary(attempts)
+            sql = repair(error_summary)
             stage = "validation"
             validate_select(sql, dialect=dialect, allowed_schema="public" if dialect == "postgres" else None)
             stage = "execution"
@@ -93,7 +98,10 @@ def run_candidates(
             attempts.append(candidate)
             result_groups.setdefault(key, []).append(candidate)
         except Exception as exc:
-            attempts.append(_candidate_record("repair", sql, False, error=type(exc).__name__, stage=stage))
+            attempts.append(_candidate_record(
+                "repair", sql, False, error=type(exc).__name__, stage=stage,
+                repair_hint=_safe_failure_hint(exc, stage),
+            ))
 
     winner = None
     tie = False
@@ -143,3 +151,18 @@ def run_candidates(
         "features": features,
         "repair_attempted": repaired,
     }
+
+
+def _repair_error_summary(attempts: list[dict[str, Any]]) -> str:
+    failures = [attempt["repair_hint"] for attempt in attempts if not attempt["success"]]
+    return " ".join(failures[:5]) or "No candidate query completed successfully."
+
+
+def _safe_failure_hint(error: Exception, stage: str) -> str:
+    if stage == "validation":
+        return "SQL validation rejected a candidate."
+    if getattr(error, "status_code", None) == 504:
+        return "A candidate exceeded the database execution time limit."
+    if getattr(error, "status_code", None) == 400:
+        return "The database rejected a candidate query."
+    return f"Candidate execution failed ({type(error).__name__})."

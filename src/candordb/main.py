@@ -7,28 +7,20 @@ from typing import Any
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
-from dotenv import load_dotenv
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.staticfiles import StaticFiles
 
 from candordb.ensemble import run_candidates
-from candordb.generation import GenerationError, generate_candidates, repair_sql
+from candordb.generation import GenerationError, generate_candidates, get_generator, repair_sql
 from candordb.guard import validate_select
 from candordb import history
 from candordb.retrieval import retrieve_schema_context
 from candordb.verifier import artifact_path, feature_vector, load_artifact
+from candordb.configuration import load_configuration
 
-def configuration_paths() -> tuple[Path, Path]:
-    app_data = Path(os.getenv("APPDATA", Path.home() / ".config")) / "CandorDB" / ".env"
-    checkout = Path(__file__).resolve().parents[2] / ".env"
-    return app_data, checkout
-
-
-for configuration_path in configuration_paths():
-    if configuration_path.is_file():
-        load_dotenv(configuration_path, override=False)
+load_configuration()
 
 MAX_RESULT_ROWS = 100
 MAX_SCHEMA_COLUMNS = 500
@@ -167,16 +159,27 @@ def query(request: QueryRequest) -> dict[str, Any]:
 def ask(request: AskRequest) -> dict[str, Any]:
     schema = get_schema_context(request.question)
     try:
-        candidates = generate_candidates(request.question, schema, dialect="postgres", count=5)
+        generator = get_generator()
     except GenerationError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
-    outcome = run_candidates(
-        candidates,
-        execute_query,
-        "postgres",
-        repair=lambda: repair_sql(request.question, schema, "postgres"),
-        retrieval_context=schema,
-    )
+    try:
+        try:
+            candidates = generate_candidates(request.question, schema, dialect="postgres", count=5, generator=generator)
+        except GenerationError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        outcome = run_candidates(
+            candidates,
+            execute_query,
+            "postgres",
+            repair=lambda error_summary: repair_sql(
+                request.question, schema, "postgres", error_summary=error_summary, generator=generator
+            ),
+            retrieval_context=schema,
+        )
+    finally:
+        close = getattr(generator, "close", None)
+        if close is not None:
+            close()
     winner = outcome["winner"]
     artifact = load_artifact()
     confidence = None
